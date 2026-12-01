@@ -149,8 +149,12 @@ func gormTag(field *graph.Field, mapping goMapping) (string, error) {
 // The value is validated against its type before it reaches here (a spec with
 // a bad default never builds a graph), so this only encodes it for the tag.
 //
-// String-valued defaults become SQL string literals, escaping an embedded
-// single quote by doubling it. The spec validator has already rejected values
+// String-valued defaults are wrapped in single quotes, which GORM strips before
+// treating the remainder as the literal default value. An embedded single quote
+// is deliberately left as is: GORM binds the value as a parameter (the insert
+// default and the migration DDL both quote it themselves), so SQL-escaping it
+// here would be applied a second time and store a doubled quote for an apostrophe (#282).
+// The spec validator has already rejected values
 // that cannot round-trip a GORM struct tag (spec.IsSafeDefaultValue); the same
 // check is repeated here as a defensive assertion so a graph built by some
 // future path that skipped validation still fails loudly rather than emitting
@@ -164,7 +168,7 @@ func gormDefault(field *graph.Field) (string, error) {
 				"gen: default %q for field %s contains %q, which cannot be represented in a GORM struct tag",
 				value, field.Spec.ID, bad)
 		}
-		return "'" + strings.ReplaceAll(value, "'", "''") + "'", nil
+		return "'" + value + "'", nil
 	default:
 		// Booleans, integers and decimals are validated to a safe token set
 		// (true/false, digits, sign, decimal point) and need no quoting.

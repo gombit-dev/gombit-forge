@@ -3,6 +3,7 @@ package gen
 import (
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/gombit-dev/gombit-forge/internal/compiler/graph"
@@ -297,11 +298,53 @@ func TestSafeStringDefaultRoundTrips(t *testing.T) {
 			gormTag := extractGormTag(t, string(files[0].Content), "Note")
 			def := schema.ParseTagSetting(gormTag, ";")["DEFAULT"]
 
-			want := "'" + strings.ReplaceAll(v, "'", "''") + "'"
+			want := "'" + v + "'"
 			if def != want {
 				t.Errorf("default did not round-trip: got %q want %q (tag %q)", def, want, gormTag)
 			}
 		})
+	}
+}
+
+// TestApostropheDefaultIsStoredVerbatim is the end-to-end regression for #282.
+// GORM does not interpret the tag value as SQL: it trims the surrounding quotes
+// and treats the rest as the literal default, binding it as a parameter in both
+// the INSERT default and the migration DDL. An apostrophe therefore must reach
+// the tag unchanged — doubling it (SQL-style) is escaped a second time
+// downstream and stores a doubled quote instead of the apostrophe. This feeds the generated
+// tag through GORM's own schema parser and asserts the default it would
+// actually write.
+func TestApostropheDefaultIsStoredVerbatim(t *testing.T) {
+	for _, ft := range []spec.FieldType{spec.TypeString, spec.TypeText, spec.TypeEnum} {
+		for _, v := range []string{"it's", "O'Brien", "c'd", "a''b"} {
+			t.Run(string(ft)+"/"+v, func(t *testing.T) {
+				f := withDefault(field("Note", "note", ft), v)
+				if ft == spec.TypeEnum {
+					f.EnumValues = []spec.EnumValue{{Value: v}}
+				}
+				g := oneResourceGraph(t, "Doc", "docs", f)
+
+				files, err := Models(g)
+				if err != nil {
+					t.Fatalf("Models: %v", err)
+				}
+				tag := extractGormTag(t, string(files[0].Content), "Note")
+
+				model := reflect.New(reflect.StructOf([]reflect.StructField{{
+					Name: "Note",
+					Type: reflect.TypeOf(""),
+					Tag:  reflect.StructTag(`gorm:"` + tag + `"`),
+				}})).Interface()
+				parsed, err := schema.Parse(model, &sync.Map{}, schema.NamingStrategy{})
+				if err != nil {
+					t.Fatalf("schema.Parse: %v (tag %q)", err, tag)
+				}
+				got := parsed.FieldsByName["Note"].DefaultValueInterface
+				if got != v {
+					t.Errorf("GORM would store default %q, want %q (tag %q)", got, v, tag)
+				}
+			})
+		}
 	}
 }
 
