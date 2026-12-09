@@ -348,12 +348,85 @@ func TestApostropheDefaultIsStoredVerbatim(t *testing.T) {
 	}
 }
 
+// TestGormDefaultModes pins the two GORM default paths. A value with both
+// parentheses is a raw SQL expression, so an apostrophe must be doubled; every
+// other value is escaped by the dialect later, so it must stay verbatim.
+func TestGormDefaultModes(t *testing.T) {
+	tests := []struct {
+		value string
+		want  string
+	}{
+		{"it's", "'it's'"},
+		{"O'Brien", "'O'Brien'"},
+		{"Rock 'n' roll (live)", "'Rock ''n'' roll (live)'"},
+		{"x (y)", "'x (y)'"},
+		{"a'||upper('b')||'c", "'a''||upper(''b'')||''c'"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.value, func(t *testing.T) {
+			v := tt.value
+			f := &graph.Field{Spec: &spec.Field{
+				ID: spec.MustNewID(spec.KindField), Type: spec.TypeString,
+				CodeName: "Note", StorageName: "note", Default: &v,
+			}}
+			got, err := gormDefault(f)
+			if err != nil {
+				t.Fatalf("gormDefault: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("gormDefault(%q) = %q, want %q", tt.value, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestRawModeDefaultIsEscaped feeds a parenthesised default through the real
+// GORM schema parser. GORM takes its raw path for these values: the tag text is
+// the DDL literal, DefaultValueInterface is nil, and the apostrophes must
+// already be doubled. This is the tag-level half of the DDL contract; a full
+// DDL assertion would need a SQL dialector that this module does not carry.
+func TestRawModeDefaultIsEscaped(t *testing.T) {
+	for _, v := range []string{"Rock 'n' roll (live)", "x (y)", "a'||upper('b')||'c"} {
+		t.Run(v, func(t *testing.T) {
+			f := withDefault(field("Note", "note", spec.TypeString), v)
+			g := oneResourceGraph(t, "Doc", "docs", f)
+
+			files, err := Models(g)
+			if err != nil {
+				t.Fatalf("Models: %v", err)
+			}
+			tag := extractGormTag(t, string(files[0].Content), "Note")
+			want := "'" + strings.ReplaceAll(v, "'", "''") + "'"
+			if def := schema.ParseTagSetting(tag, ";")["DEFAULT"]; def != want {
+				t.Errorf("tag default = %q, want %q (tag %q)", def, want, tag)
+			}
+
+			model := reflect.New(reflect.StructOf([]reflect.StructField{{
+				Name: "Note",
+				Type: reflect.TypeOf(""),
+				Tag:  reflect.StructTag(`gorm:"` + tag + `"`),
+			}})).Interface()
+			parsed, err := schema.Parse(model, &sync.Map{}, schema.NamingStrategy{})
+			if err != nil {
+				t.Fatalf("schema.Parse: %v (tag %q)", err, tag)
+			}
+			parsedField := parsed.FieldsByName["Note"]
+			if parsedField.DefaultValueInterface != nil {
+				t.Errorf("raw-mode default should not bind an interface value, got %#v", parsedField.DefaultValueInterface)
+			}
+			if parsedField.DefaultValue != want {
+				t.Errorf("GORM raw default = %q, want %q", parsedField.DefaultValue, want)
+			}
+		})
+	}
+}
+
 // TestUnsafeStringDefaultRejectedBeforeGraph confirms the spec validator is the
 // gate: a graph with an unrepresentable default never builds, so gen never sees
 // it. (The spec package has its own table covering each character; this asserts
 // the boundary the generator relies on.)
 func TestUnsafeStringDefaultRejectedBeforeGraph(t *testing.T) {
-	for _, v := range []string{"a;b", `a"b`, "a`b", `a\b`, "a\nb"} {
+	for _, v := range []string{"a;b", `a"b`, "a`b", `a\b`, "a\nb", "'tis", "students'", "'"} {
 		t.Run(v, func(t *testing.T) {
 			s := &spec.ProjectSpec{
 				SpecVersion: spec.SpecVersion,
