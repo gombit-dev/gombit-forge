@@ -3,6 +3,8 @@ package spec
 import (
 	"strings"
 	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Normalize converts a human label into a candidate exported Go identifier
@@ -21,6 +23,9 @@ import (
 //
 // The transformation:
 //
+//   - compose the label to Unicode NFC, so canonically equivalent spellings —
+//     a precomposed "é" and "e" followed by a combining acute, as text pasted
+//     from macOS often is — mint the same symbol;
 //   - fold Latin-1 accented letters to their ASCII base (café → Cafe, Straße →
 //     Strasse); any other non-ASCII rune is treated as a separator;
 //   - split the label into words on any non-alphanumeric run and at each
@@ -39,14 +44,22 @@ import (
 // ok is false when the label cannot form an identifier the author would
 // recognise: it has no usable alphanumeric content (empty, whitespace, all
 // punctuation), or it contains a letter this normalizer cannot fold to ASCII (a
-// Latin Extended-A or non-Latin letter — see foldToASCII). In the latter case
+// Latin Extended-A or non-Latin letter — see foldToASCII — or a letter carrying
+// a combining mark that NFC cannot compose into one). In the latter case
 // Normalize fails closed rather than dropping the letter and minting a
 // plausible-but-wrong symbol; the minting pipeline then supplies a kind-derived
 // fallback. Callers must handle ok=false rather than assume a name.
 func Normalize(label string) (ident string, ok bool) {
+	// A combining mark is not a letter, so in decomposed text it would read as
+	// a word separator ("Résumé" → ReSume) and hide the letter it modifies from
+	// the guard below; composing first keeps canonically equivalent labels on
+	// one symbol.
+	label = norm.NFC.String(label)
+
 	var folded strings.Builder
 	folded.Grow(len(label))
 	droppedLetter := false
+	afterLetter := false
 	for _, r := range label {
 		f := foldToASCII(r)
 		if r >= 0x80 && f == " " && unicode.IsLetter(r) {
@@ -55,6 +68,15 @@ func Normalize(label string) (ident string, ok bool) {
 			// freeze it forever (ADR-001 D3–D5); fail closed so the kind-derived
 			// fallback runs instead (D14).
 			droppedLetter = true
+		}
+		if unicode.IsMark(r) && afterLetter {
+			// A mark NFC could not compose (q with a combining tilde) still
+			// modifies the letter before it; folding would drop it and split the
+			// word there.
+			droppedLetter = true
+		}
+		if !unicode.IsMark(r) {
+			afterLetter = unicode.IsLetter(r)
 		}
 		folded.WriteString(f)
 	}

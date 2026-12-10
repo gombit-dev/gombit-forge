@@ -147,3 +147,36 @@ func TestNormalizeDoesNotConsultReservedTable(t *testing.T) {
 		t.Fatal("precondition: CreatedAt should be reserved, so this test proves Normalize ignores the reserved set")
 	}
 }
+
+// TestNormalizeCanonicallyEquivalentLabels: a label and its NFD decomposition
+// (common in text pasted from macOS) look identical, so they must mint the same
+// symbol, and a decomposed letter outside the fold table must still fail
+// closed. A combining mark is not a letter, so without composing first it was
+// read as a word separator (NFD "Resume" with accents -> ReSume) and hid the
+// letter it modified from the fail-closed guard (NFD "Sifra" with a caron ->
+// SIfra). The labels are written as escapes so an editor cannot silently
+// normalize them.
+func TestNormalizeCanonicallyEquivalentLabels(t *testing.T) {
+	for _, c := range []struct{ nfc, nfd, want string }{
+		{"R\u00e9sum\u00e9", "Re\u0301sume\u0301", "Resume"},
+		{"Cr\u00e8me br\u00fbl\u00e9e", "Cre\u0300me bru\u0302le\u0301e", "CremeBrulee"},
+		{"Stra\u00dfe \u00c4rger", "Stra\u00dfe A\u0308rger", "StrasseArger"},
+		{"na\u00efve", "nai\u0308ve", "Naive"},
+	} {
+		for _, label := range []string{c.nfc, c.nfd} {
+			if got, ok := Normalize(label); !ok || got != c.want {
+				t.Errorf("Normalize(%+q) = (%q, %v), want (%q, true)", label, got, ok, c.want)
+			}
+		}
+	}
+	for _, label := range []string{
+		"S\u030cifra",        // composes to S-caron, outside the fold table
+		"c\u030ce\u0161tina", // part decomposed, part precomposed
+		"q\u0303uery",        // q + tilde has no precomposed form; the mark still modifies q
+		"e\u0328\u0301vent",  // composes to e-ogonek; the acute stays a loose mark
+	} {
+		if got, ok := Normalize(label); ok {
+			t.Errorf("Normalize(%+q) = (%q, true), want fail-closed (\"\", false)", label, got)
+		}
+	}
+}
