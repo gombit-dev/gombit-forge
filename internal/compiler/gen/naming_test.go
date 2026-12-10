@@ -2,6 +2,7 @@ package gen
 
 import (
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -92,15 +93,20 @@ func TestPackageNameKeywordRejected(t *testing.T) {
 // directory basename the go tool treats specially. Each would build-break or
 // hide the model:
 //
-//	main      package main needs a func main and is not importable
-//	internal  cmd/ cannot import an internal package
-//	testdata  the go tool ignores testdata, so the compile gate never sees it
+//	main       package main needs a func main and is not importable
+//	internal   cmd/ cannot import an internal package
+//	testdata   the go tool ignores testdata, so the compile gate never sees it
+//	init       a package named init cannot be imported
+//	extension  the shared extension package's directory; the resource's
+//	           fields.go would import its own package (an import cycle)
 func TestPackageNameReservedRejected(t *testing.T) {
 	cases := map[string]struct{ code, storage string }{
 		"main":          {"Main", "mains"},
 		"documentation": {"Documentation", "docs"},
 		"internal":      {"Internal", "internals"},
 		"testdata":      {"TestData", "test_data"},
+		"init":          {"Init", "inits"},
+		"extension":     {"Extension", "extensions"},
 	}
 	for pkg, c := range cases {
 		t.Run(pkg, func(t *testing.T) {
@@ -134,6 +140,34 @@ func TestPackageFoldCollidingWithImportRejected(t *testing.T) {
 			}
 			if _, err := Wiring(g, "example.com/app"); err == nil {
 				t.Errorf("Wiring must reject a resource folding to imported package %q", strings.ToLower(name))
+			}
+		})
+	}
+}
+
+// TestPackageFoldShadowingPredeclaredRejected covers a resource whose package
+// name is a Go predeclared identifier. register.go and the scaffold's
+// internal/platform/database.go import the generated package by its bare name,
+// which shadows the predeclared identifier in that file: a package error breaks
+// their `error` results, a package nil their `return nil`.
+func TestPackageFoldShadowingPredeclaredRejected(t *testing.T) {
+	for _, name := range []string{"Error", "Nil", "Any", "String", "True", "Len"} {
+		t.Run(name, func(t *testing.T) {
+			g := oneResourceGraph(t, name, "things", field("Name", "name", spec.TypeString))
+			pkg := strings.ToLower(name)
+
+			_, err := Models(g)
+			if err == nil {
+				t.Fatalf("Models must reject a resource folding to predeclared identifier %q", pkg)
+			}
+			if !strings.Contains(err.Error(), "predeclared") || !strings.Contains(err.Error(), strconv.Quote(pkg)) {
+				t.Errorf("rejection should name the predeclared identifier %q, got: %v", pkg, err)
+			}
+			if _, err := Handlers(g); err == nil {
+				t.Errorf("Handlers must reject a resource folding to predeclared identifier %q", pkg)
+			}
+			if _, err := Wiring(g, "example.com/app"); err == nil {
+				t.Errorf("Wiring must reject a resource folding to predeclared identifier %q", pkg)
 			}
 		})
 	}
