@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 )
 
 // canonicalIndent is the fixed indentation of canonical JSON. It is part of
@@ -84,8 +85,8 @@ func nonNil[T any](values []T) []T {
 
 // Unmarshal decodes canonical JSON into a ProjectSpec.
 //
-// Decoding rejects unknown fields so that a spec written by a newer compiler
-// fails loudly here rather than silently losing data on the next write.
+// Decoding requires a single JSON document. Unknown fields are rejected so a
+// spec written by a newer compiler fails rather than losing data on the next write.
 func Unmarshal(data []byte) (*ProjectSpec, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -93,6 +94,9 @@ func Unmarshal(data []byte) (*ProjectSpec, error) {
 	var s ProjectSpec
 	if err := decoder.Decode(&s); err != nil {
 		return nil, fmt.Errorf("spec: unmarshal: %w", err)
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, fmt.Errorf("spec: unmarshal: unexpected data after the spec")
 	}
 	if s.SpecVersion != SpecVersion {
 		return nil, fmt.Errorf(
