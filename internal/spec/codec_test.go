@@ -78,6 +78,112 @@ func TestNestedEmptyCollectionsEncodeIdentically(t *testing.T) {
 	}
 }
 
+// TestEmptyAndAbsentBlocksEncodeIdentically covers the optional config blocks:
+// an empty branding, table, form or dashboard block means "use the defaults",
+// the same as an absent one, so the two must share a lineage digest (#299). A
+// block holding only empty slices is empty too.
+func TestEmptyAndAbsentBlocksEncodeIdentically(t *testing.T) {
+	cases := []struct {
+		name  string
+		empty func(*ProjectSpec)
+	}{
+		{"branding", func(s *ProjectSpec) { s.Branding = &Branding{} }},
+		{"table", func(s *ProjectSpec) { s.Pages[1].Table = &TableConfig{} }},
+		{"table with empty slices", func(s *ProjectSpec) {
+			s.Pages[1].Table = &TableConfig{Columns: []ID{}, Filters: []ID{}}
+		}},
+		{"form", func(s *ProjectSpec) { s.Pages[1].Form = &FormConfig{} }},
+		{"form with empty slices", func(s *ProjectSpec) {
+			s.Pages[1].Form = &FormConfig{Fields: []ID{}}
+		}},
+		{"dashboard", func(s *ProjectSpec) { s.Pages[0].Dashboard = &DashboardConfig{} }},
+		{"dashboard with empty slices", func(s *ProjectSpec) {
+			s.Pages[0].Dashboard = &DashboardConfig{
+				CountCards:     []DashboardCard{},
+				RecentLists:    []DashboardCard{},
+				AggregateCards: []AggregateCard{},
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			absent := specWithoutBlocks()
+			empty := specWithoutBlocks()
+			tc.empty(empty)
+
+			absentJSON := mustMarshal(t, absent)
+			emptyJSON := mustMarshal(t, empty)
+			if !bytes.Equal(absentJSON, emptyJSON) {
+				t.Errorf("absent and empty block encode differently:\nabsent:\n%s\nempty:\n%s",
+					absentJSON, emptyJSON)
+			}
+			absentHash, err := Hash(absent)
+			if err != nil {
+				t.Fatalf("hash: %v", err)
+			}
+			emptyHash, err := Hash(empty)
+			if err != nil {
+				t.Fatalf("hash: %v", err)
+			}
+			if absentHash != emptyHash {
+				t.Errorf("lineage digest differs for identical specs: %s vs %s", absentHash, emptyHash)
+			}
+		})
+	}
+}
+
+// TestNonEmptyBlocksStillEncode guards the other side of the rule: a block that
+// sets anything, even a lone boolean or number, is not the defaults and must
+// survive the encoding.
+func TestNonEmptyBlocksStillEncode(t *testing.T) {
+	cases := []struct {
+		name string
+		key  string
+		set  func(*ProjectSpec)
+	}{
+		{"branding", `"branding"`, func(s *ProjectSpec) { s.Branding = &Branding{Appearance: "dark"} }},
+		{"table search", `"table"`, func(s *ProjectSpec) { s.Pages[1].Table = &TableConfig{Search: true} }},
+		{"table page size", `"table"`, func(s *ProjectSpec) { s.Pages[1].Table = &TableConfig{PageSize: 10} }},
+		{"form", `"form"`, func(s *ProjectSpec) { s.Pages[1].Form = &FormConfig{Layout: "two_column"} }},
+		{"dashboard", `"dashboard"`, func(s *ProjectSpec) {
+			s.Pages[0].Dashboard = &DashboardConfig{CountCards: []DashboardCard{{Resource: fixCustomer}}}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := specWithoutBlocks()
+			tc.set(s)
+			if data := mustMarshal(t, s); !bytes.Contains(data, []byte(tc.key)) {
+				t.Errorf("non-empty block %s dropped from the encoding:\n%s", tc.key, data)
+			}
+		})
+	}
+}
+
+// TestCanonicalBlocksDoNotMutateInput confirms dropping an empty block happens
+// on the copy, not on the caller's spec.
+func TestCanonicalBlocksDoNotMutateInput(t *testing.T) {
+	s := specWithoutBlocks()
+	s.Branding = &Branding{}
+	s.Pages[0].Dashboard = &DashboardConfig{}
+	s.Pages[1].Table = &TableConfig{}
+
+	mustMarshal(t, s)
+	if s.Branding == nil || s.Pages[0].Dashboard == nil || s.Pages[1].Table == nil {
+		t.Error("Marshal mutated the caller's spec")
+	}
+}
+
+// specWithoutBlocks is the fixture with every optional config block removed,
+// so a test can add back exactly the block it is about.
+func specWithoutBlocks() *ProjectSpec {
+	s := validSpec()
+	s.Branding = nil
+	s.Pages[0].Dashboard = nil
+	s.Pages[1].Table = nil
+	return s
+}
+
 // TestMarshalDoesNotMutateInput confirms canonicalization copies rather than
 // rewriting the caller's spec.
 func TestMarshalDoesNotMutateInput(t *testing.T) {
