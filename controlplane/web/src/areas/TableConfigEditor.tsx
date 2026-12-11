@@ -50,6 +50,8 @@ export function TableConfigEditor({
         label,
         title: title.trim() === "" ? undefined : title,
         columns: orderedColumns,
+        // Filters are configured on the page but are not edited in this form.
+        filters: page.table?.filters,
         search,
         page_size: pageSize,
       });

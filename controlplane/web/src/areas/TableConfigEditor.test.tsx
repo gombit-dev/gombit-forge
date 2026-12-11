@@ -87,4 +87,27 @@ describe("TableConfigEditor", () => {
     expect(patch?.body).toMatchObject({ label: "Orders", columns: [], search: false, page_size: 0 });
     expect((patch?.body as { title?: string }).title).toBeUndefined();
   });
+
+  it("preserves existing table filters when renaming the page", async () => {
+    const page: SpecPage = {
+      id: "pag_1", slug: "orders", label: "Orders", type: "resource_table", resource: "res_1",
+      table: { columns: ["fld_1"], filters: ["fld_2", "fld_1"] },
+    };
+    const resource: SpecResource = { ...RESOURCE, behavior: { filterable_fields: ["fld_1", "fld_2"] } };
+    const calls = capturePatch();
+    render(<TableConfigEditor projectID={3} page={page} resource={resource} onChanged={() => {}} />);
+    const user = userEvent.setup();
+
+    const label = screen.getByRole("textbox", { name: "Page label" });
+    await user.clear(label);
+    await user.type(label, "All orders");
+    await user.click(screen.getByRole("button", { name: "Save table" }));
+
+    const patch = calls.find((c) => c.method === "PATCH");
+    expect(patch?.body).toMatchObject({
+      label: "All orders",
+      columns: ["fld_1"],
+      filters: ["fld_2", "fld_1"],
+    });
+  });
 });

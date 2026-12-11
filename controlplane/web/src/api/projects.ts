@@ -107,6 +107,7 @@ export const PAGE_TYPES: { type: PageType; label: string; boundToResource: boole
 export interface SpecTableConfig {
   title?: string;
   columns?: string[]; // ordered column field ids
+  filters?: string[]; // ordered exact-match filter field ids
   search?: boolean;
   page_size?: number;
 }
@@ -348,6 +349,7 @@ export interface TableConfigInput {
   label: string;
   title?: string;
   columns?: string[];
+  filters?: string[];
   search?: boolean;
   page_size?: number;
 }
