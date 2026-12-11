@@ -3,10 +3,13 @@ package gen
 import (
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/gombit-dev/gombit-forge/internal/compiler/graph"
 	"github.com/gombit-dev/gombit-forge/internal/spec"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 	"gorm.io/gorm/schema"
 )
 
@@ -297,11 +300,223 @@ func TestSafeStringDefaultRoundTrips(t *testing.T) {
 			gormTag := extractGormTag(t, string(files[0].Content), "Note")
 			def := schema.ParseTagSetting(gormTag, ";")["DEFAULT"]
 
-			want := "'" + strings.ReplaceAll(v, "'", "''") + "'"
+			want := "'" + v + "'"
 			if def != want {
 				t.Errorf("default did not round-trip: got %q want %q (tag %q)", def, want, gormTag)
 			}
 		})
+	}
+}
+
+// TestApostropheDefaultIsStoredVerbatim is the end-to-end regression for #282.
+// GORM does not interpret the tag value as SQL: it trims the surrounding quotes
+// and treats the rest as the literal default, binding it as a parameter in both
+// the INSERT default and the migration DDL. An apostrophe therefore must reach
+// the tag unchanged — doubling it (SQL-style) is escaped a second time
+// downstream and stores a doubled quote instead of the apostrophe. This feeds the generated
+// tag through GORM's own schema parser and asserts the default it would
+// actually write.
+func TestApostropheDefaultIsStoredVerbatim(t *testing.T) {
+	for _, ft := range []spec.FieldType{spec.TypeString, spec.TypeText, spec.TypeEnum} {
+		for _, v := range []string{"it's", "O'Brien", "c'd", "a''b"} {
+			t.Run(string(ft)+"/"+v, func(t *testing.T) {
+				f := withDefault(field("Note", "note", ft), v)
+				if ft == spec.TypeEnum {
+					f.EnumValues = []spec.EnumValue{{Value: v}}
+				}
+				g := oneResourceGraph(t, "Doc", "docs", f)
+
+				files, err := Models(g)
+				if err != nil {
+					t.Fatalf("Models: %v", err)
+				}
+				tag := extractGormTag(t, string(files[0].Content), "Note")
+
+				model := reflect.New(reflect.StructOf([]reflect.StructField{{
+					Name: "Note",
+					Type: reflect.TypeOf(""),
+					Tag:  reflect.StructTag(`gorm:"` + tag + `"`),
+				}})).Interface()
+				parsed, err := schema.Parse(model, &sync.Map{}, schema.NamingStrategy{})
+				if err != nil {
+					t.Fatalf("schema.Parse: %v (tag %q)", err, tag)
+				}
+				got := parsed.FieldsByName["Note"].DefaultValueInterface
+				if got != v {
+					t.Errorf("GORM would store default %q, want %q (tag %q)", got, v, tag)
+				}
+			})
+		}
+	}
+}
+
+// TestGormDefaultModes pins the two GORM default paths. A value with both
+// parentheses is a raw SQL expression, so an apostrophe must be doubled; every
+// other value is escaped by the dialect later, so it must stay verbatim.
+func TestGormDefaultModes(t *testing.T) {
+	tests := []struct {
+		value string
+		want  string
+	}{
+		{"it's", "'it's'"},
+		{"O'Brien", "'O'Brien'"},
+		{"Rock 'n' roll (live)", "'Rock ''n'' roll (live)'"},
+		{"x (y)", "'x (y)'"},
+		{"a'||upper('b')||'c", "'a''||upper(''b'')||''c'"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.value, func(t *testing.T) {
+			v := tt.value
+			f := &graph.Field{Spec: &spec.Field{
+				ID: spec.MustNewID(spec.KindField), Type: spec.TypeString,
+				CodeName: "Note", StorageName: "note", Default: &v,
+			}}
+			got, err := gormDefault(f)
+			if err != nil {
+				t.Fatalf("gormDefault: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("gormDefault(%q) = %q, want %q", tt.value, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestRawModeDefaultIsEscaped feeds a parenthesised default through the real
+// GORM schema parser. GORM takes its raw path for these values: the tag text is
+// the DDL literal, DefaultValueInterface is nil, and the apostrophes must
+// already be doubled. This is the tag-level half of the DDL contract; a full
+// DDL assertion would need a SQL dialector that this module does not carry.
+func TestRawModeDefaultIsEscaped(t *testing.T) {
+	for _, v := range []string{"Rock 'n' roll (live)", "x (y)", "a'||upper('b')||'c"} {
+		t.Run(v, func(t *testing.T) {
+			f := withDefault(field("Note", "note", spec.TypeString), v)
+			g := oneResourceGraph(t, "Doc", "docs", f)
+
+			files, err := Models(g)
+			if err != nil {
+				t.Fatalf("Models: %v", err)
+			}
+			tag := extractGormTag(t, string(files[0].Content), "Note")
+			want := "'" + strings.ReplaceAll(v, "'", "''") + "'"
+			if def := schema.ParseTagSetting(tag, ";")["DEFAULT"]; def != want {
+				t.Errorf("tag default = %q, want %q (tag %q)", def, want, tag)
+			}
+
+			model := reflect.New(reflect.StructOf([]reflect.StructField{{
+				Name: "Note",
+				Type: reflect.TypeOf(""),
+				Tag:  reflect.StructTag(`gorm:"` + tag + `"`),
+			}})).Interface()
+			parsed, err := schema.Parse(model, &sync.Map{}, schema.NamingStrategy{})
+			if err != nil {
+				t.Fatalf("schema.Parse: %v (tag %q)", err, tag)
+			}
+			parsedField := parsed.FieldsByName["Note"]
+			if parsedField.DefaultValueInterface != nil {
+				t.Errorf("raw-mode default should not bind an interface value, got %#v", parsedField.DefaultValueInterface)
+			}
+			if parsedField.DefaultValue != want {
+				t.Errorf("GORM raw default = %q, want %q", parsedField.DefaultValue, want)
+			}
+		})
+	}
+}
+
+// TestRawModeDefaultDDL runs the generated raw-mode tag through a real GORM
+// migrator and asserts the DEFAULT clause SQLite emits. This is the DDL-level
+// check the tag parser cannot provide: GORM splices the raw value into the
+// CREATE TABLE statement, so a missing apostrophe escape produces invalid SQL.
+func TestRawModeDefaultDDL(t *testing.T) {
+	for _, v := range []string{"Rock 'n' roll (live)", "a'||upper('b')||'c"} {
+		t.Run(v, func(t *testing.T) {
+			f := withDefault(field("Note", "note", spec.TypeString), v)
+			g := oneResourceGraph(t, "Doc", "docs", f)
+
+			files, err := Models(g)
+			if err != nil {
+				t.Fatalf("Models: %v", err)
+			}
+			tag := extractGormTag(t, string(files[0].Content), "Note")
+			model := reflect.New(reflect.StructOf([]reflect.StructField{{
+				Name: "Note",
+				Type: reflect.TypeOf(""),
+				Tag:  reflect.StructTag(`gorm:"` + tag + `"`),
+			}})).Interface()
+
+			db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+			if err != nil {
+				t.Fatalf("gorm.Open: %v", err)
+			}
+			if err := db.Table("docs").AutoMigrate(model); err != nil {
+				t.Fatalf("AutoMigrate: %v (tag %q)", err, tag)
+			}
+
+			var ddl string
+			if err := db.Raw("SELECT sql FROM sqlite_master WHERE type='table' AND name='docs'").Scan(&ddl).Error; err != nil {
+				t.Fatalf("read DDL: %v", err)
+			}
+			want := "DEFAULT '" + strings.ReplaceAll(v, "'", "''") + "'"
+			if !strings.Contains(ddl, want) {
+				t.Errorf("DDL %q does not contain %q", ddl, want)
+			}
+			if err := db.Exec("INSERT INTO docs DEFAULT VALUES").Error; err != nil {
+				t.Fatalf("insert default row: %v", err)
+			}
+			var got string
+			if err := db.Raw("SELECT note FROM docs LIMIT 1").Scan(&got).Error; err != nil {
+				t.Fatalf("read stored default: %v", err)
+			}
+			if got != v {
+				t.Errorf("stored default = %q, want %q", got, v)
+			}
+		})
+	}
+}
+
+// TestNormalModeDefaultDDL is the other half: a value without both parentheses
+// is a parsed literal, so GORM trims the tag quotes and the dialect escapes the
+// apostrophe when it writes the DDL.
+func TestNormalModeDefaultDDL(t *testing.T) {
+	v := "it's"
+	f := withDefault(field("Note", "note", spec.TypeString), v)
+	g := oneResourceGraph(t, "Doc", "docs", f)
+
+	files, err := Models(g)
+	if err != nil {
+		t.Fatalf("Models: %v", err)
+	}
+	tag := extractGormTag(t, string(files[0].Content), "Note")
+	model := reflect.New(reflect.StructOf([]reflect.StructField{{
+		Name: "Note",
+		Type: reflect.TypeOf(""),
+		Tag:  reflect.StructTag(`gorm:"` + tag + `"`),
+	}})).Interface()
+
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("gorm.Open: %v", err)
+	}
+	if err := db.Table("docs").AutoMigrate(model); err != nil {
+		t.Fatalf("AutoMigrate: %v (tag %q)", err, tag)
+	}
+
+	var ddl string
+	if err := db.Raw("SELECT sql FROM sqlite_master WHERE type='table' AND name='docs'").Scan(&ddl).Error; err != nil {
+		t.Fatalf("read DDL: %v", err)
+	}
+	if !strings.Contains(ddl, "DEFAULT") || !strings.Contains(ddl, "it's") {
+		t.Errorf("DDL %q does not carry the default", ddl)
+	}
+	if err := db.Exec("INSERT INTO docs DEFAULT VALUES").Error; err != nil {
+		t.Fatalf("insert default row: %v", err)
+	}
+	var got string
+	if err := db.Raw("SELECT note FROM docs LIMIT 1").Scan(&got).Error; err != nil {
+		t.Fatalf("read stored default: %v", err)
+	}
+	if got != v {
+		t.Errorf("stored default = %q, want %q", got, v)
 	}
 }
 
@@ -310,7 +525,7 @@ func TestSafeStringDefaultRoundTrips(t *testing.T) {
 // it. (The spec package has its own table covering each character; this asserts
 // the boundary the generator relies on.)
 func TestUnsafeStringDefaultRejectedBeforeGraph(t *testing.T) {
-	for _, v := range []string{"a;b", `a"b`, "a`b", `a\b`, "a\nb"} {
+	for _, v := range []string{"a;b", `a"b`, "a`b", `a\b`, "a\nb", "'tis", "students'", "'"} {
 		t.Run(v, func(t *testing.T) {
 			s := &spec.ProjectSpec{
 				SpecVersion: spec.SpecVersion,
