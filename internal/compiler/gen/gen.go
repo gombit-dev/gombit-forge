@@ -146,13 +146,18 @@ func packageLevelSymbols(resource *graph.Resource) map[string]string {
 // reservedPackageNames are names the go tool treats specially, so a resource
 // may not fold to one. Our fold is both the directory basename and the package
 // clause, so this is the union of both go/build rules — derived from go/build,
-// not accumulated from examples:
+// not accumulated from examples — plus the one name the language forbids as an
+// import name and the one directory the generator itself owns:
 //
 //	main           needs a func main and cannot be imported (package clause)
 //	documentation  go/build adds .go files in `package documentation` to
 //	               IgnoredGoFiles, so the model would be dropped (package clause)
 //	internal       an import-boundary directory; cmd/ could not import the model
 //	testdata       a directory go/build ignores, so the compile gate never sees it
+//	init           the Go spec reserves init for funcs, so a package by that name
+//	               cannot be imported ("cannot import package as init")
+//	extension      ExtensionPackage's directory: the model would land in the
+//	               shared package its own fields.go imports, an import cycle
 //
 // go/build's only special package clause is "documentation" (build.go: the
 // sole `pkg == "..."` check when collecting files); its only ignored directory
@@ -161,10 +166,12 @@ func packageLevelSymbols(resource *graph.Resource) map[string]string {
 // module mode (verified against the go tool), so neither is reserved. Go
 // keywords are rejected separately as invalid identifiers.
 var reservedPackageNames = map[string]string{
-	"main":          "a package that needs a func main and cannot be imported",
-	"documentation": "a package clause the go tool ignores, so the generated model would be dropped from the build",
-	"internal":      "an internal-import-boundary directory the application shell could not import",
-	"testdata":      "a directory the go tool ignores, so the generated model would be invisible to the build",
+	"main":           "a package that needs a func main and cannot be imported",
+	"documentation":  "a package clause the go tool ignores, so the generated model would be dropped from the build",
+	"internal":       "an internal-import-boundary directory the application shell could not import",
+	"testdata":       "a directory the go tool ignores, so the generated model would be invisible to the build",
+	"init":           "a package name Go cannot import, since init may only name a func",
+	ExtensionPackage: "the shared extension package's directory, so the generated model would import its own package (an import cycle)",
 }
 
 // reservedImportPackages are the base names of the third-party packages the

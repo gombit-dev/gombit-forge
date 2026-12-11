@@ -2,6 +2,7 @@ package gen
 
 import (
 	"fmt"
+	"go/types"
 	"path"
 	"sort"
 	"strings"
@@ -68,7 +69,10 @@ func Models(g *graph.Graph) ([]File, error) {
 //   - The folded name must be a legal, importable package identifier. It must
 //     not be a Go keyword ("Type" → package type) nor a directory basename the
 //     go tool treats specially (see reservedPackageNames): main, internal or
-//     testdata each break the build or hide the model.
+//     testdata each break the build or hide the model. Nor may it be a Go
+//     predeclared identifier: register.go and the scaffold's database.go
+//     import the package by that bare name, which shadows the identifier in
+//     the importing file (package error breaks its `error` results).
 //   - Two resources must not fold to the same package. "Customer" and
 //     "CUSTOMER" are distinct code symbols the validator accepts, but both
 //     fold to package customer and the same PackageDir, so one model.go would
@@ -84,6 +88,14 @@ func validatePackages(g *graph.Graph) error {
 		if spec.IsGoKeyword(name) {
 			return fmt.Errorf(
 				"gen: resource %s code_name %q folds to the Go keyword package name %q; rename the resource code symbol",
+				resource.Spec.ID, resource.CodeName(), name)
+		}
+		// The universe scope is the whole set of predeclared identifiers,
+		// so this tracks the language rather than the names the generated
+		// files happen to use today.
+		if types.Universe.Lookup(name) != nil {
+			return fmt.Errorf(
+				"gen: resource %s code_name %q folds to the Go predeclared identifier %q, which its importers would shadow; rename the resource code symbol",
 				resource.Spec.ID, resource.CodeName(), name)
 		}
 		if reason, reserved := reservedPackageNames[name]; reserved {
