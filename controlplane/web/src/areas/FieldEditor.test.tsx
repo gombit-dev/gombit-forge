@@ -76,6 +76,46 @@ describe("FieldEditor", () => {
     expect(posted?.enum_values).toEqual([{ value: "open" }, { value: "closed" }, { value: "void" }]);
   });
 
+  it("preserves labels for existing enum values when editing a field", async () => {
+    const priority: SpecField = {
+      id: "fld_priority",
+      label: "Priority",
+      type: "enum",
+      code_name: "Priority",
+      storage_name: "priority",
+      enum_values: [
+        { value: "p1", label: "Urgent" },
+        { value: "p2", label: "Normal" },
+        { value: "p3", label: "Low" },
+      ],
+    };
+    let patched: unknown;
+    mockApi((url, init) => {
+      if (url.endsWith(`${FIELDS_URL}/fld_priority`) && init?.method === "PATCH") {
+        patched = JSON.parse(String(init.body));
+        return { status: 201, body: { data: { id: 2, spec_hash: "y" } } };
+      }
+      return { status: 404 };
+    });
+    render(<FieldEditor projectID={3} resourceID="res_1" fields={[priority]} onChanged={vi.fn()} />);
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const form = screen.getByRole("form", { name: "Edit Priority" });
+    const label = within(form).getByLabelText("Field label");
+    const values = within(form).getByLabelText("Enum values");
+    await user.clear(label);
+    await user.type(label, "Severity");
+    await user.clear(values);
+    await user.type(values, "p2, p1, p4");
+    await user.click(within(form).getByRole("button", { name: "Edit Priority" }));
+
+    expect(patched).toMatchObject({
+      label: "Severity",
+      enum_values: [{ value: "p2", label: "Normal" }, { value: "p1", label: "Urgent" }, { value: "p4" }],
+    });
+  });
+
   it("surfaces the breaking message when a field delete is rejected", async () => {
     mockApi((url, init) => {
       if (url.endsWith(`${FIELDS_URL}/fld_1`) && init?.method === "DELETE") {
