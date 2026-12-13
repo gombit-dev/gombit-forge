@@ -26,6 +26,7 @@ const (
 	CodeMissingLabel      Code = "missing_label"
 	CodeUnknownType       Code = "unsupported_field_type"
 	CodeDanglingRef       Code = "dangling_reference"
+	CodeDuplicateFieldRef Code = "duplicate_field_reference"
 	CodeInvalidEnum       Code = "invalid_enum"
 	CodeInvalidDriver     Code = "invalid_database_driver"
 	CodeInvalidAuth       Code = "invalid_auth_mode"
@@ -479,8 +480,22 @@ func (v *validator) validateFieldDefault(field *Field, path string) {
 	}
 }
 
-// validateBehavior checks that every field list references a field that
-// actually belongs to this resource.
+// A field can appear in several lists, but repeating it within one list
+// can produce duplicate keys in generated Go maps and TypeScript objects.
+func (v *validator) validateUniqueFieldRefs(path string, ids []ID) {
+	first := make(map[ID]int, len(ids))
+	for index, id := range ids {
+		if previous, duplicate := first[id]; duplicate {
+			v.report(CodeDuplicateFieldRef, fmt.Sprintf("%s[%d]", path, index), id,
+				"field %q already referenced at index %d", id, previous)
+			continue
+		}
+		first[id] = index
+	}
+}
+
+// validateBehavior checks that each list references distinct fields on this
+// resource with types supported by the requested capability.
 func (v *validator) validateBehavior(resource *Resource, resourcePath string) {
 	lists := []struct {
 		name string
@@ -494,8 +509,10 @@ func (v *validator) validateBehavior(resource *Resource, resourcePath string) {
 	}
 
 	for _, list := range lists {
+		listPath := resourcePath + ".behavior." + list.name
+		v.validateUniqueFieldRefs(listPath, list.ids)
 		for index, fieldID := range list.ids {
-			path := fmt.Sprintf("%s.behavior.%s[%d]", resourcePath, list.name, index)
+			path := fmt.Sprintf("%s[%d]", listPath, index)
 			field := resource.FindField(fieldID)
 			if field == nil {
 				v.report(CodeDanglingRef, path, fieldID,
@@ -664,6 +681,7 @@ func (v *validator) validateResourcePage(page *Page, path string) {
 
 	// Column and form field references must belong to the page's resource.
 	if page.Table != nil {
+		v.validateUniqueFieldRefs(path+".table.columns", page.Table.Columns)
 		for index, fieldID := range page.Table.Columns {
 			if resource.FindField(fieldID) == nil {
 				v.report(CodeDanglingRef, fmt.Sprintf("%s.table.columns[%d]", path, index), fieldID,
@@ -690,6 +708,7 @@ func (v *validator) validateResourcePage(page *Page, path string) {
 		for _, fieldID := range resource.Behavior.FilterableFields {
 			filterable[fieldID] = true
 		}
+		v.validateUniqueFieldRefs(path+".table.filters", page.Table.Filters)
 		for index, fieldID := range page.Table.Filters {
 			fpath := fmt.Sprintf("%s.table.filters[%d]", path, index)
 			if resource.FindField(fieldID) == nil {
@@ -704,6 +723,7 @@ func (v *validator) validateResourcePage(page *Page, path string) {
 		}
 	}
 	if page.Form != nil {
+		v.validateUniqueFieldRefs(path+".form.fields", page.Form.Fields)
 		for index, fieldID := range page.Form.Fields {
 			if resource.FindField(fieldID) == nil {
 				v.report(CodeDanglingRef, fmt.Sprintf("%s.form.fields[%d]", path, index), fieldID,

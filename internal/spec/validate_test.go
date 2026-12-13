@@ -730,6 +730,56 @@ func TestValidateAllowsSameCodeNameInDifferentResources(t *testing.T) {
 	}
 }
 
+func TestValidateDuplicateFieldRefs(t *testing.T) {
+	s := validSpec()
+	customer := &s.Resources[0].Behavior
+	customer.SortableFields = []ID{fixCustomerName}
+	customer.FilterableFields = []ID{fixCustomerName}
+	invoice := &s.Resources[1].Behavior
+	invoice.AggregatableFields = []ID{fixInvoiceTotal}
+	table := s.Pages[1].Table
+	table.Filters = []ID{fixCustomerName}
+	form := &FormConfig{Fields: []ID{fixInvoiceTotal, fixInvoicePaid}}
+	s.Pages[2].Type, s.Pages[2].Table, s.Pages[2].Form = PageResourceForm, nil, form
+
+	// Reusing a field across lists is valid, even as both a column and a filter.
+	if diagnostics := Validate(s); diagnostics != nil {
+		t.Fatalf("unexpected diagnostics for distinct lists: %s", diagnostics)
+	}
+
+	customer.ListFields = append(customer.ListFields, fixCustomerName)
+	customer.SearchableFields = append(customer.SearchableFields, fixCustomerEmail)
+	customer.SortableFields = append(customer.SortableFields, fixCustomerName)
+	customer.FilterableFields = append(customer.FilterableFields, fixCustomerName)
+	invoice.AggregatableFields = append(invoice.AggregatableFields, fixInvoiceTotal)
+	table.Columns = append(table.Columns, fixCustomerName)
+	table.Filters = append(table.Filters, fixCustomerName)
+	form.Fields = append(form.Fields, fixInvoiceTotal)
+
+	want := []struct {
+		path  string
+		field ID
+	}{
+		{"$.resources[0].behavior.list_fields[2]", fixCustomerName},
+		{"$.resources[0].behavior.searchable_fields[1]", fixCustomerEmail},
+		{"$.resources[0].behavior.sortable_fields[1]", fixCustomerName},
+		{"$.resources[0].behavior.filterable_fields[1]", fixCustomerName},
+		{"$.resources[1].behavior.aggregatable_fields[1]", fixInvoiceTotal},
+		{"$.pages[1].table.columns[2]", fixCustomerName},
+		{"$.pages[1].table.filters[1]", fixCustomerName},
+		{"$.pages[2].form.fields[2]", fixInvoiceTotal},
+	}
+	got := Validate(s)
+	if len(got) != len(want) {
+		t.Fatalf("want %d duplicate field references, got %d: %s", len(want), len(got), got)
+	}
+	for i, w := range want {
+		if d := got[i]; d.Code != "duplicate_field_reference" || d.Path != w.path || d.Entity != w.field {
+			t.Errorf("want duplicate of %s at %s, got %s", w.field, w.path, d)
+		}
+	}
+}
+
 // TestValidateAcceptsSupportedQueryCapabilityTypes pins the accepted side of
 // the per-type rules: filterable over string/enum/bool and a belongs_to FK,
 // searchable over string/enum, and sortable over any field type (decimal and
