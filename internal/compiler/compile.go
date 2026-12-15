@@ -45,10 +45,18 @@ var fileStages = []stage{
 //
 // It builds the domain graph (which validates the spec and refuses to build
 // over an invalid one, so the generators never see a malformed model) and runs
-// every stage. module is the generated application's Go module path, needed so
+// every stage. A stored legacy spec whose only validation problem is a field
+// repeated within one list (saved before duplicate_field_reference was
+// reported, #279) is compiled with the repeats removed in authored order so
+// existing and historical revisions still build; any other validation error is
+// refused. module is the generated application's Go module path, needed so
 // register.go can import the resource packages; the returned files are ordered
 // stage-by-stage, and within a stage in the graph's authored resource order.
 func Compile(s *spec.ProjectSpec, module string) ([]gen.File, error) {
+	s, err := withoutLegacyDuplicates(s)
+	if err != nil {
+		return nil, fmt.Errorf("compiler: %w", err)
+	}
 	g, err := graph.Build(s)
 	if err != nil {
 		return nil, fmt.Errorf("compiler: %w", err)

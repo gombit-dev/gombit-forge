@@ -26,6 +26,7 @@ const (
 	CodeMissingLabel      Code = "missing_label"
 	CodeUnknownType       Code = "unsupported_field_type"
 	CodeDanglingRef       Code = "dangling_reference"
+	CodeDuplicateFieldRef Code = "duplicate_field_reference"
 	CodeInvalidEnum       Code = "invalid_enum"
 	CodeInvalidDriver     Code = "invalid_database_driver"
 	CodeInvalidAuth       Code = "invalid_auth_mode"
@@ -479,23 +480,29 @@ func (v *validator) validateFieldDefault(field *Field, path string) {
 	}
 }
 
-// validateBehavior checks that every field list references a field that
-// actually belongs to this resource.
-func (v *validator) validateBehavior(resource *Resource, resourcePath string) {
-	lists := []struct {
-		name string
-		ids  []ID
-	}{
-		{"list_fields", resource.Behavior.ListFields},
-		{"searchable_fields", resource.Behavior.SearchableFields},
-		{"sortable_fields", resource.Behavior.SortableFields},
-		{"filterable_fields", resource.Behavior.FilterableFields},
-		{"aggregatable_fields", resource.Behavior.AggregatableFields},
+// A field can appear in several lists, but repeating it within one list
+// can produce duplicate keys in generated Go maps and TypeScript objects.
+func (v *validator) validateUniqueFieldRefs(path string, ids []ID) {
+	first := make(map[ID]int, len(ids))
+	for index, id := range ids {
+		if previous, duplicate := first[id]; duplicate {
+			v.report(CodeDuplicateFieldRef, fmt.Sprintf("%s[%d]", path, index), id,
+				"field %q already referenced at index %d", id, previous)
+			continue
+		}
+		first[id] = index
 	}
+}
 
-	for _, list := range lists {
-		for index, fieldID := range list.ids {
-			path := fmt.Sprintf("%s.behavior.%s[%d]", resourcePath, list.name, index)
+// validateBehavior checks that each list references distinct fields on this
+// resource with types supported by the requested capability.
+func (v *validator) validateBehavior(resource *Resource, resourcePath string) {
+	for _, list := range behaviorFieldRefLists {
+		ids := *list.ids(&resource.Behavior)
+		listPath := resourcePath + ".behavior." + list.name
+		v.validateUniqueFieldRefs(listPath, ids)
+		for index, fieldID := range ids {
+			path := fmt.Sprintf("%s[%d]", listPath, index)
 			field := resource.FindField(fieldID)
 			if field == nil {
 				v.report(CodeDanglingRef, path, fieldID,
@@ -660,6 +667,12 @@ func (v *validator) validateResourcePage(page *Page, path string) {
 		v.report(CodeDanglingRef, path+".resource", page.ID,
 			"page references resource %q which does not exist", page.Resource)
 		return
+	}
+
+	for _, list := range pageFieldRefLists {
+		if ids := list.ids(page); ids != nil {
+			v.validateUniqueFieldRefs(path+"."+list.name, *ids)
+		}
 	}
 
 	// Column and form field references must belong to the page's resource.

@@ -280,3 +280,31 @@ func TestClassifyReportsReasons(t *testing.T) {
 		t.Error("a transition must carry the candidate fingerprint")
 	}
 }
+
+// TestClassifyEditRepairsLegacyDuplicateFieldRefs covers #279: a revision saved
+// before duplicate_field_reference was reported can repeat a table filter. An
+// edit that removes the repeat must still classify, while a candidate that keeps
+// it, or a current spec with other problems, is still refused.
+func TestClassifyEditRepairsLegacyDuplicateFieldRefs(t *testing.T) {
+	base := sampleSpecWithTable(t)
+	head := cloneSpec(t, base)
+	filters := &head.Pages[0].Table.Filters
+	*filters = append(*filters, (*filters)[0])
+	if !spec.Validate(head).OnlyDuplicateFieldRefs() {
+		t.Fatalf("head should fail only on the repeated filter: %v", spec.Validate(head))
+	}
+
+	if tr := classify(t, head, cloneSpec(t, base)); tr.Class != gen.ClassNeutral {
+		t.Errorf("removing the repeated filter must be neutral; got %s: %v", tr.Class, tr.Reasons)
+	}
+
+	if _, err := ClassifyEdit(head, cloneSpec(t, head)); err == nil {
+		t.Error("a candidate that keeps the repeated filter must still be refused")
+	}
+
+	broken := cloneSpec(t, head)
+	broken.Resources[0].Behavior.ListFields = append(broken.Resources[0].Behavior.ListFields, "fld_missing")
+	if _, err := ClassifyEdit(broken, cloneSpec(t, base)); err == nil {
+		t.Error("a current spec with other diagnostics must still be refused")
+	}
+}
