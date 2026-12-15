@@ -44,8 +44,14 @@ func validateForMigration(g *graph.Graph) error {
 }
 
 // MigrationModelsForSpec is MigrationModels starting from a spec: it builds and
-// validates the graph first.
+// validates the graph first. A stored legacy spec whose only validation error
+// is duplicate_field_reference (#279) is repaired with repeats removed so
+// historical revisions still export and build.
 func MigrationModelsForSpec(s *spec.ProjectSpec, module string) ([]gombit.Model, error) {
+	s, err := withoutLegacyDuplicates(s)
+	if err != nil {
+		return nil, fmt.Errorf("compiler: %w", err)
+	}
 	g, err := graph.Build(s)
 	if err != nil {
 		return nil, fmt.Errorf("compiler: %w", err)

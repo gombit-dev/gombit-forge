@@ -73,6 +73,11 @@ type ApplicationSourceRequest struct {
 // is the single artifact every export target consumes — ZIP, GitHub, and later
 // the Cloud build submit — so all of them ship exactly the same tree.
 //
+// A stored legacy revision whose only validation problem is a repeated field
+// reference within one list (#279) is built with the repeats removed in
+// authored order so existing and immutable historical revisions still export
+// and build. Any other validation error is refused.
+//
 // The steps compose Forge's existing pieces over the coarse Gombit boundary
 // rather than reimplementing any of them (P4/D12): the toolchain scaffolds the
 // canonical base tree; Compile + Materialize lay down the generated code;
@@ -87,6 +92,10 @@ func BuildApplicationSource(ctx context.Context, tc SourceToolchain, req Applica
 	}
 	if req.Module == "" {
 		return nil, fmt.Errorf("compiler: application source needs a module path")
+	}
+	specToBuild, err := withoutLegacyDuplicates(req.Spec)
+	if err != nil {
+		return nil, fmt.Errorf("compiler: %w", err)
 	}
 	name := req.Name
 	if name == "" {
@@ -110,7 +119,7 @@ func BuildApplicationSource(ctx context.Context, tc SourceToolchain, req Applica
 	}
 
 	// Generated code.
-	files, err := Compile(req.Spec, req.Module)
+	files, err := Compile(specToBuild, req.Module)
 	if err != nil {
 		return nil, fmt.Errorf("compiler: compile: %w", err)
 	}
@@ -126,7 +135,7 @@ func BuildApplicationSource(ctx context.Context, tc SourceToolchain, req Applica
 	if err := writeRootFile(dir, CompositionRootPath, root); err != nil {
 		return nil, err
 	}
-	models, err := MigrationModelsForSpec(req.Spec, req.Module)
+	models, err := MigrationModelsForSpec(specToBuild, req.Module)
 	if err != nil {
 		return nil, fmt.Errorf("compiler: migration models: %w", err)
 	}
@@ -136,7 +145,7 @@ func BuildApplicationSource(ctx context.Context, tc SourceToolchain, req Applica
 	if err := ApplyPlatformModels(dir, models); err != nil {
 		return nil, err
 	}
-	if err := WriteReadme(dir, req.Spec); err != nil {
+	if err := WriteReadme(dir, specToBuild); err != nil {
 		return nil, fmt.Errorf("compiler: readme: %w", err)
 	}
 	if err := WriteProvenance(dir, req.Provenance); err != nil {

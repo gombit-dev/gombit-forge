@@ -1,11 +1,13 @@
 package compiler
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"testing"
 
 	"github.com/gombit-dev/gombit-forge/internal/gombit"
+	"github.com/gombit-dev/gombit-forge/internal/spec"
 )
 
 // fakeSourceToolchain stands in for the real Gombit toolchain: Scaffold lays down a
@@ -98,5 +100,60 @@ func TestBuildApplicationSourceValidatesRequest(t *testing.T) {
 	}
 	if _, err := BuildApplicationSource(context.Background(), fake, ApplicationSourceRequest{Spec: sampleSpec(t)}); err == nil {
 		t.Error("an empty module must error")
+	}
+}
+
+func TestBuildApplicationSourceRepairsLegacyDuplicateFieldRefs(t *testing.T) {
+	base := sampleSpecWithTable(t)
+	emailID := base.Resources[0].Fields[0].ID
+	base.Resources[0].Behavior.SortableFields = []spec.ID{emailID}
+	base.Pages[0].Table.Columns = []spec.ID{emailID}
+
+	legacy := cloneSpec(t, base)
+	legacy.Resources[0].Behavior.SortableFields = []spec.ID{emailID, emailID}
+	legacy.Pages[0].Table.Columns = []spec.ID{emailID, emailID}
+	legacy.Pages[0].Table.Filters = append(legacy.Pages[0].Table.Filters, legacy.Pages[0].Table.Filters[0])
+
+	if !spec.Validate(legacy).OnlyDuplicateFieldRefs() {
+		t.Fatalf("legacy spec should fail only on duplicate field references: %v", spec.Validate(legacy))
+	}
+
+	prov := NewProvenance("v0.1.7", "rev_1")
+	want, err := BuildApplicationSource(context.Background(), &fakeSourceToolchain{}, ApplicationSourceRequest{
+		Spec:       base,
+		Module:     "example.com/app",
+		Name:       "app",
+		Provenance: prov,
+	})
+	if err != nil {
+		t.Fatalf("build base: %v", err)
+	}
+	got, err := BuildApplicationSource(context.Background(), &fakeSourceToolchain{}, ApplicationSourceRequest{
+		Spec:       legacy,
+		Module:     "example.com/app",
+		Name:       "app",
+		Provenance: prov,
+	})
+	if err != nil {
+		t.Fatalf("build legacy: %v", err)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("source file count: got %d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i].Path != want[i].Path || !bytes.Equal(got[i].Content, want[i].Content) {
+			t.Errorf("source file %d (%s) differs from deduplicated build", i, want[i].Path)
+		}
+	}
+
+	broken := cloneSpec(t, legacy)
+	broken.Resources[0].Behavior.ListFields = append(broken.Resources[0].Behavior.ListFields, "fld_missing")
+	if _, err := BuildApplicationSource(context.Background(), &fakeSourceToolchain{}, ApplicationSourceRequest{
+		Spec:       broken,
+		Module:     "example.com/app",
+		Name:       "app",
+		Provenance: prov,
+	}); err == nil {
+		t.Error("BuildApplicationSource must still refuse a spec with other validation errors")
 	}
 }

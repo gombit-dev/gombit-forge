@@ -497,21 +497,11 @@ func (v *validator) validateUniqueFieldRefs(path string, ids []ID) {
 // validateBehavior checks that each list references distinct fields on this
 // resource with types supported by the requested capability.
 func (v *validator) validateBehavior(resource *Resource, resourcePath string) {
-	lists := []struct {
-		name string
-		ids  []ID
-	}{
-		{"list_fields", resource.Behavior.ListFields},
-		{"searchable_fields", resource.Behavior.SearchableFields},
-		{"sortable_fields", resource.Behavior.SortableFields},
-		{"filterable_fields", resource.Behavior.FilterableFields},
-		{"aggregatable_fields", resource.Behavior.AggregatableFields},
-	}
-
-	for _, list := range lists {
+	for _, list := range behaviorFieldRefLists {
+		ids := *list.ids(&resource.Behavior)
 		listPath := resourcePath + ".behavior." + list.name
-		v.validateUniqueFieldRefs(listPath, list.ids)
-		for index, fieldID := range list.ids {
+		v.validateUniqueFieldRefs(listPath, ids)
+		for index, fieldID := range ids {
 			path := fmt.Sprintf("%s[%d]", listPath, index)
 			field := resource.FindField(fieldID)
 			if field == nil {
@@ -679,9 +669,14 @@ func (v *validator) validateResourcePage(page *Page, path string) {
 		return
 	}
 
+	for _, list := range pageFieldRefLists {
+		if ids := list.ids(page); ids != nil {
+			v.validateUniqueFieldRefs(path+"."+list.name, *ids)
+		}
+	}
+
 	// Column and form field references must belong to the page's resource.
 	if page.Table != nil {
-		v.validateUniqueFieldRefs(path+".table.columns", page.Table.Columns)
 		for index, fieldID := range page.Table.Columns {
 			if resource.FindField(fieldID) == nil {
 				v.report(CodeDanglingRef, fmt.Sprintf("%s.table.columns[%d]", path, index), fieldID,
@@ -708,7 +703,6 @@ func (v *validator) validateResourcePage(page *Page, path string) {
 		for _, fieldID := range resource.Behavior.FilterableFields {
 			filterable[fieldID] = true
 		}
-		v.validateUniqueFieldRefs(path+".table.filters", page.Table.Filters)
 		for index, fieldID := range page.Table.Filters {
 			fpath := fmt.Sprintf("%s.table.filters[%d]", path, index)
 			if resource.FindField(fieldID) == nil {
@@ -723,7 +717,6 @@ func (v *validator) validateResourcePage(page *Page, path string) {
 		}
 	}
 	if page.Form != nil {
-		v.validateUniqueFieldRefs(path+".form.fields", page.Form.Fields)
 		for index, fieldID := range page.Form.Fields {
 			if resource.FindField(fieldID) == nil {
 				v.report(CodeDanglingRef, fmt.Sprintf("%s.form.fields[%d]", path, index), fieldID,
