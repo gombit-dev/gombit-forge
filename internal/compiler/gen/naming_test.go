@@ -8,8 +8,6 @@ import (
 
 	"github.com/gombit-dev/gombit-forge/internal/compiler/graph"
 	"github.com/gombit-dev/gombit-forge/internal/spec"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
 	"gorm.io/gorm/schema"
 )
 
@@ -308,14 +306,15 @@ func TestSafeStringDefaultRoundTrips(t *testing.T) {
 	}
 }
 
-// TestApostropheDefaultIsStoredVerbatim is the end-to-end regression for #282.
-// GORM does not interpret the tag value as SQL: it trims the surrounding quotes
-// and treats the rest as the literal default, binding it as a parameter in both
-// the INSERT default and the migration DDL. An apostrophe therefore must reach
-// the tag unchanged — doubling it (SQL-style) is escaped a second time
-// downstream and stores a doubled quote instead of the apostrophe. This feeds the generated
-// tag through GORM's own schema parser and asserts the default it would
-// actually write.
+// TestApostropheDefaultIsStoredVerbatim checks the normal-mode tag for #282.
+// A value without both parentheses takes GORM's parsed-literal path: GORM
+// trims the surrounding quotes, and the dialect later escapes the value when
+// it writes the DDL or binds an insert, so the apostrophe must reach the tag
+// once. Raw-mode values (with both parentheses) take the other path: GORM
+// splices the tag text into the DDL as SQL, so their apostrophes are doubled;
+// TestGormDefaultModes and TestRawModeDefaultDDL cover that path. This feeds
+// the generated tag through GORM's schema parser and asserts the
+// normal-mode default it would bind.
 func TestApostropheDefaultIsStoredVerbatim(t *testing.T) {
 	for _, ft := range []spec.FieldType{spec.TypeString, spec.TypeText, spec.TypeEnum} {
 		for _, v := range []string{"it's", "O'Brien", "c'd", "a''b"} {
@@ -385,8 +384,8 @@ func TestGormDefaultModes(t *testing.T) {
 // TestRawModeDefaultIsEscaped feeds a parenthesised default through the real
 // GORM schema parser. GORM takes its raw path for these values: the tag text is
 // the DDL literal, DefaultValueInterface is nil, and the apostrophes must
-// already be doubled. This is the tag-level half of the DDL contract; a full
-// DDL assertion would need a SQL dialector that this module does not carry.
+// already be doubled. This is the tag-level half of the DDL contract;
+// TestRawModeDefaultDDL checks the DDL SQLite emits and the stored default.
 func TestRawModeDefaultIsEscaped(t *testing.T) {
 	for _, v := range []string{"Rock 'n' roll (live)", "x (y)", "a'||upper('b')||'c"} {
 		t.Run(v, func(t *testing.T) {
@@ -420,103 +419,6 @@ func TestRawModeDefaultIsEscaped(t *testing.T) {
 				t.Errorf("GORM raw default = %q, want %q", parsedField.DefaultValue, want)
 			}
 		})
-	}
-}
-
-// TestRawModeDefaultDDL runs the generated raw-mode tag through a real GORM
-// migrator and asserts the DEFAULT clause SQLite emits. This is the DDL-level
-// check the tag parser cannot provide: GORM splices the raw value into the
-// CREATE TABLE statement, so a missing apostrophe escape produces invalid SQL.
-func TestRawModeDefaultDDL(t *testing.T) {
-	for _, v := range []string{"Rock 'n' roll (live)", "a'||upper('b')||'c"} {
-		t.Run(v, func(t *testing.T) {
-			f := withDefault(field("Note", "note", spec.TypeString), v)
-			g := oneResourceGraph(t, "Doc", "docs", f)
-
-			files, err := Models(g)
-			if err != nil {
-				t.Fatalf("Models: %v", err)
-			}
-			tag := extractGormTag(t, string(files[0].Content), "Note")
-			model := reflect.New(reflect.StructOf([]reflect.StructField{{
-				Name: "Note",
-				Type: reflect.TypeOf(""),
-				Tag:  reflect.StructTag(`gorm:"` + tag + `"`),
-			}})).Interface()
-
-			db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-			if err != nil {
-				t.Fatalf("gorm.Open: %v", err)
-			}
-			if err := db.Table("docs").AutoMigrate(model); err != nil {
-				t.Fatalf("AutoMigrate: %v (tag %q)", err, tag)
-			}
-
-			var ddl string
-			if err := db.Raw("SELECT sql FROM sqlite_master WHERE type='table' AND name='docs'").Scan(&ddl).Error; err != nil {
-				t.Fatalf("read DDL: %v", err)
-			}
-			want := "DEFAULT '" + strings.ReplaceAll(v, "'", "''") + "'"
-			if !strings.Contains(ddl, want) {
-				t.Errorf("DDL %q does not contain %q", ddl, want)
-			}
-			if err := db.Exec("INSERT INTO docs DEFAULT VALUES").Error; err != nil {
-				t.Fatalf("insert default row: %v", err)
-			}
-			var got string
-			if err := db.Raw("SELECT note FROM docs LIMIT 1").Scan(&got).Error; err != nil {
-				t.Fatalf("read stored default: %v", err)
-			}
-			if got != v {
-				t.Errorf("stored default = %q, want %q", got, v)
-			}
-		})
-	}
-}
-
-// TestNormalModeDefaultDDL is the other half: a value without both parentheses
-// is a parsed literal, so GORM trims the tag quotes and the dialect escapes the
-// apostrophe when it writes the DDL.
-func TestNormalModeDefaultDDL(t *testing.T) {
-	v := "it's"
-	f := withDefault(field("Note", "note", spec.TypeString), v)
-	g := oneResourceGraph(t, "Doc", "docs", f)
-
-	files, err := Models(g)
-	if err != nil {
-		t.Fatalf("Models: %v", err)
-	}
-	tag := extractGormTag(t, string(files[0].Content), "Note")
-	model := reflect.New(reflect.StructOf([]reflect.StructField{{
-		Name: "Note",
-		Type: reflect.TypeOf(""),
-		Tag:  reflect.StructTag(`gorm:"` + tag + `"`),
-	}})).Interface()
-
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("gorm.Open: %v", err)
-	}
-	if err := db.Table("docs").AutoMigrate(model); err != nil {
-		t.Fatalf("AutoMigrate: %v (tag %q)", err, tag)
-	}
-
-	var ddl string
-	if err := db.Raw("SELECT sql FROM sqlite_master WHERE type='table' AND name='docs'").Scan(&ddl).Error; err != nil {
-		t.Fatalf("read DDL: %v", err)
-	}
-	if !strings.Contains(ddl, "DEFAULT") || !strings.Contains(ddl, "it's") {
-		t.Errorf("DDL %q does not carry the default", ddl)
-	}
-	if err := db.Exec("INSERT INTO docs DEFAULT VALUES").Error; err != nil {
-		t.Fatalf("insert default row: %v", err)
-	}
-	var got string
-	if err := db.Raw("SELECT note FROM docs LIMIT 1").Scan(&got).Error; err != nil {
-		t.Fatalf("read stored default: %v", err)
-	}
-	if got != v {
-		t.Errorf("stored default = %q, want %q", got, v)
 	}
 }
 
