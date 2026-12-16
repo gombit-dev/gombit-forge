@@ -180,3 +180,20 @@ func TestNormalizeCanonicallyEquivalentLabels(t *testing.T) {
 		}
 	}
 }
+
+// TestCanonicalLabel: the shared label canonicalizer composes to NFC, so every
+// fold that calls it sees one spelling of canonically equivalent labels, and an
+// already-composed label passes through unchanged.
+func TestCanonicalLabel(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"Re\u0301sume\u0301s", "R\u00e9sum\u00e9s"},
+		{"R\u00e9sum\u00e9s", "R\u00e9sum\u00e9s"},
+		{"\u212bngstr\u00f6m", "\u00c5ngstr\u00f6m"},
+		{"q\u0303uery", "q\u0303uery"},
+		{"Order", "Order"},
+	} {
+		if got := CanonicalLabel(c.in); got != c.want {
+			t.Errorf("CanonicalLabel(%+q) = %+q, want %+q", c.in, got, c.want)
+		}
+	}
+}
