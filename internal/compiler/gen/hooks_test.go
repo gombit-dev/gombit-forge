@@ -239,7 +239,7 @@ func TestWiringRegistersHooks(t *testing.T) {
 	s := string(src)
 	for _, want := range []string{
 		`customerext "example.com/app/internal/extensions/customer"`,
-		"customer.RegisterCustomerHooks(customerext.Hooks{})",
+		"\tforgecustomer.RegisterCustomerHooks(customerext.Hooks{})\n",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("register.go missing %q; got:\n%s", want, s)

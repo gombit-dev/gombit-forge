@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/gombit-dev/gombit-forge/internal/compiler/gen"
 	"github.com/gombit-dev/gombit-forge/internal/gombit"
 )
 
@@ -43,9 +44,11 @@ const platformAutoMigrateNote = `//
 // added to it, the way `gombit make resource` adds one, and the exported app's
 // tooling sees the whole schema.
 //
-// Each model is imported under its package name, or as "forge<package>" when
-// the file already imports another package by that name. A model already listed
-// is not added twice. Source with no AutoMigrate call is returned unchanged: a
+// Each model is imported as gen.ImportAlias ("forge<package>"), never by its
+// bare package name: a bare name would shadow whatever the scaffold's file uses
+// under it, such as the predeclared error (a resource called Error, #289) or
+// AutoMigrate's db parameter (a resource called Db, #265). A model already
+// imported keeps the name it has, and one already listed is not added twice. Source with no AutoMigrate call is returned unchanged: a
 // toolchain whose scaffold has none reads no models there. More than one call
 // is an error, since which one the tooling reads is ambiguous.
 func RegisterPlatformModels(src []byte, models []gombit.Model) ([]byte, error) {
@@ -190,10 +193,9 @@ func importNames(file *ast.File) (map[string]string, error) {
 }
 
 // importName returns the name importPath is bound to in file and, when it is
-// not imported yet, the import line that binds it: under its package name, or
-// as "forge"+name when that is taken. The last path element is the package
-// name: Forge's generated packages are named after their directory. names
-// gains the new binding.
+// not imported yet, the import line that binds it as gen.ImportAlias of its
+// package name. The last path element is the package name: Forge's generated
+// packages are named after their directory. names gains the new binding.
 func importName(file *ast.File, names map[string]string, importPath string) (name, spec string, err error) {
 	for _, imp := range file.Imports {
 		if p, err := strconv.Unquote(imp.Path.Value); err != nil || p != importPath {
@@ -211,14 +213,9 @@ func importName(file *ast.File, names map[string]string, importPath string) (nam
 			return n, "", nil // added for an earlier model
 		}
 	}
-	base := path.Base(importPath)
-	if _, taken := names[base]; !taken {
-		names[base] = importPath
-		return base, strconv.Quote(importPath) + "\n", nil
-	}
-	alias := "forge" + base
+	alias := gen.ImportAlias(path.Base(importPath))
 	if _, taken := names[alias]; taken {
-		return "", "", fmt.Errorf("compiler: %s already imports packages named %s and %s; cannot import %s", PlatformDatabasePath, base, alias, importPath)
+		return "", "", fmt.Errorf("compiler: %s already imports a package as %s; cannot import %s", PlatformDatabasePath, alias, importPath)
 	}
 	names[alias] = importPath
 	return alias, alias + " " + strconv.Quote(importPath) + "\n", nil

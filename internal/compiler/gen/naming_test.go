@@ -2,7 +2,6 @@ package gen
 
 import (
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -96,7 +95,6 @@ func TestPackageNameKeywordRejected(t *testing.T) {
 //	main       package main needs a func main and is not importable
 //	internal   cmd/ cannot import an internal package
 //	testdata   the go tool ignores testdata, so the compile gate never sees it
-//	init       a package named init cannot be imported
 //	extension  the shared extension package's directory; the resource's
 //	           fields.go would import its own package (an import cycle)
 func TestPackageNameReservedRejected(t *testing.T) {
@@ -105,7 +103,6 @@ func TestPackageNameReservedRejected(t *testing.T) {
 		"documentation": {"Documentation", "docs"},
 		"internal":      {"Internal", "internals"},
 		"testdata":      {"TestData", "test_data"},
-		"init":          {"Init", "inits"},
 		"extension":     {"Extension", "extensions"},
 	}
 	for pkg, c := range cases {
@@ -145,29 +142,32 @@ func TestPackageFoldCollidingWithImportRejected(t *testing.T) {
 	}
 }
 
-// TestPackageFoldShadowingPredeclaredRejected covers a resource whose package
-// name is a Go predeclared identifier. register.go and the scaffold's
-// internal/platform/database.go import the generated package by its bare name,
-// which shadows the predeclared identifier in that file: a package error breaks
-// their `error` results, a package nil their `return nil`.
-func TestPackageFoldShadowingPredeclaredRejected(t *testing.T) {
-	for _, name := range []string{"Error", "Nil", "Any", "String", "True", "Len"} {
+// TestPackageFoldNearMissesAccepted is the over-reject side of the backstop.
+// Every file outside a resource's package imports it under ImportAlias, so a
+// fold that is a predeclared identifier, a builtin, init or a name the
+// importing files use (db, app) is legal, and so is a name that only starts or
+// ends like a reserved one. Each of these builds on main; rejecting one would
+// strand a project whose frozen symbol cannot be renamed.
+// TestResourcePackageNamesBuild (internal/compiler) builds the first ones.
+func TestPackageFoldNearMissesAccepted(t *testing.T) {
+	for _, name := range []string{
+		"Error", "Nil", "Init", "Db", "App", "Make", "Complex", "Copy", "Cap", "Print", "String", "Any",
+		"Errors", "Initial", "Extensions", "Nils", "Mains", "Types",
+	} {
 		t.Run(name, func(t *testing.T) {
 			g := oneResourceGraph(t, name, "things", field("Name", "name", spec.TypeString))
-			pkg := strings.ToLower(name)
-
-			_, err := Models(g)
-			if err == nil {
-				t.Fatalf("Models must reject a resource folding to predeclared identifier %q", pkg)
+			g.Resources[0].Spec.Behavior.AdminVisible = true
+			if err := Validate(g); err != nil {
+				t.Errorf("Validate: %v", err)
 			}
-			if !strings.Contains(err.Error(), "predeclared") || !strings.Contains(err.Error(), strconv.Quote(pkg)) {
-				t.Errorf("rejection should name the predeclared identifier %q, got: %v", pkg, err)
+			if _, err := Models(g); err != nil {
+				t.Errorf("Models: %v", err)
 			}
-			if _, err := Handlers(g); err == nil {
-				t.Errorf("Handlers must reject a resource folding to predeclared identifier %q", pkg)
+			if _, err := Handlers(g); err != nil {
+				t.Errorf("Handlers: %v", err)
 			}
-			if _, err := Wiring(g, "example.com/app"); err == nil {
-				t.Errorf("Wiring must reject a resource folding to predeclared identifier %q", pkg)
+			if _, err := Wiring(g, "example.com/app"); err != nil {
+				t.Errorf("Wiring: %v", err)
 			}
 		})
 	}
