@@ -269,3 +269,25 @@ func TestLedgerCloneIsIndependent(t *testing.T) {
 		t.Error("mutating the clone must not add to the original")
 	}
 }
+
+// TestRefactorRejectsReservedResourcePackage: an explicit resource refactor
+// goes through the same reservation as minting, so it cannot freeze a symbol
+// whose package the generated app cannot use.
+func TestRefactorRejectsReservedResourcePackage(t *testing.T) {
+	s, l, res, _ := refactorFixture(t)
+	if _, err := RefactorCodeName(s, l, res, "Extension"); err == nil {
+		t.Error("refactor to Extension: want an error, got nil")
+	}
+	if _, err := RefactorCodeName(s, l, res, "Error"); err != nil {
+		t.Errorf("refactor to Error: %v, want it accepted", err)
+	}
+
+	s.Resources[0].Label = "Extension"
+	result, err := NormalizeIdentifiers(s, l)
+	if err != nil {
+		t.Fatalf("NormalizeIdentifiers: %v", err)
+	}
+	if got := result.Spec.FindResource(res).CodeName; got != "Extension2" {
+		t.Errorf("normalizing toward label Extension = %q, want Extension2", got)
+	}
+}

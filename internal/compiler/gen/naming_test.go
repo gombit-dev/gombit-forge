@@ -173,6 +173,16 @@ func TestPackageFoldNearMissesAccepted(t *testing.T) {
 	}
 }
 
+// TestExtensionPackageIsReserved keeps the spec's reservation in step with the
+// directory the extension stage writes: spec cannot import this package, so it
+// names the directory itself.
+func TestExtensionPackageIsReserved(t *testing.T) {
+	code := strings.ToUpper(ExtensionPackage[:1]) + ExtensionPackage[1:]
+	if spec.ResourcePackageName(code) != ExtensionPackage || !spec.IsReservedResourceCodeName(code) {
+		t.Errorf("a resource %q folding to ExtensionPackage %q must be reserved", code, ExtensionPackage)
+	}
+}
+
 // TestPackageFoldCollisionRejected covers two distinct code symbols that fold
 // to the same package, whose generated directories would collide.
 func TestPackageFoldCollisionRejected(t *testing.T) {
