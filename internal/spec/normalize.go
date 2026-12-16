@@ -3,7 +3,23 @@ package spec
 import (
 	"strings"
 	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
+
+// CanonicalLabel returns the one spelling of a label that every fold minting a
+// frozen name from it must start from: the label composed to Unicode NFC. A
+// label and its NFD decomposition (common in text pasted from macOS) look
+// identical, but a rune-by-rune fold sees different runes, so each fold that
+// derives a name from a label — Normalize for the code symbol, and the control
+// plane's table, column, foreign-key and page-slug derivations — calls this
+// first. Canonical equivalence is then decided once, here, and those names
+// agree for any two spellings of the same label. The label itself is stored as
+// the author typed it; only the folds see the composed form. A label already in
+// NFC is returned unchanged.
+func CanonicalLabel(label string) string {
+	return norm.NFC.String(label)
+}
 
 // Normalize converts a human label into a candidate exported Go identifier
 // (ADR-001 §6). It is the first step of symbol minting (§5): the candidate it
@@ -14,13 +30,21 @@ import (
 // reserved; catching that collision is minting's job (#17/#18), not this
 // function's.
 //
-// The rules are fixed and deterministic — the same label yields the same
-// identifier on every run and every build — because a code symbol is a frozen
-// source ABI and must not shift under a project as the toolchain moves. If the
-// rules ever change they change behind an explicit version, never silently.
+// The rules are deterministic — the same label yields the same identifier on
+// every run and every build. They are not versioned, and they need not be for a
+// frozen symbol to hold: a code symbol is a frozen source ABI, and frozen
+// symbols are never recomputed from their labels (Mint returns an entity's live
+// symbol unchanged, and the control plane rebuilds its ledgers from the stored
+// symbols). A change to these rules therefore affects only symbols minted after
+// it and the explicit NormalizeIdentifiers refactor (ADR-001 §14), which never
+// runs automatically and is declared ABI-breaking; there it may move a symbol
+// minted under the earlier rules.
 //
 // The transformation:
 //
+//   - compose the label to Unicode NFC with CanonicalLabel, so canonically
+//     equivalent spellings — a precomposed "é" and "e" followed by a combining
+//     acute, as text pasted from macOS often is — mint the same symbol;
 //   - fold Latin-1 accented letters to their ASCII base (café → Cafe, Straße →
 //     Strasse); any other non-ASCII rune is treated as a separator;
 //   - split the label into words on any non-alphanumeric run and at each
@@ -39,14 +63,25 @@ import (
 // ok is false when the label cannot form an identifier the author would
 // recognise: it has no usable alphanumeric content (empty, whitespace, all
 // punctuation), or it contains a letter this normalizer cannot fold to ASCII (a
-// Latin Extended-A or non-Latin letter — see foldToASCII). In the latter case
-// Normalize fails closed rather than dropping the letter and minting a
-// plausible-but-wrong symbol; the minting pipeline then supplies a kind-derived
-// fallback. Callers must handle ok=false rather than assume a name.
+// Latin Extended-A or non-Latin letter — see foldToASCII — or a letter carrying
+// a combining mark that NFC cannot compose into one). A combining mark that
+// follows no letter — an emoji's variation selector, a keycap, a leading mark —
+// modifies nothing the fold keeps and is a separator like any other symbol
+// ("Rating ⭐️" → Rating). When a letter cannot be folded, Normalize fails
+// closed rather than dropping the letter and minting a plausible-but-wrong
+// symbol; the minting pipeline then supplies a kind-derived fallback. Callers
+// must handle ok=false rather than assume a name.
 func Normalize(label string) (ident string, ok bool) {
+	// A combining mark is not a letter, so in decomposed text it would read as
+	// a word separator ("Résumé" → ReSume) and hide the letter it modifies from
+	// the guard below; composing first keeps canonically equivalent labels on
+	// one symbol.
+	label = CanonicalLabel(label)
+
 	var folded strings.Builder
 	folded.Grow(len(label))
 	droppedLetter := false
+	afterLetter := false
 	for _, r := range label {
 		f := foldToASCII(r)
 		if r >= 0x80 && f == " " && unicode.IsLetter(r) {
@@ -55,6 +90,15 @@ func Normalize(label string) (ident string, ok bool) {
 			// freeze it forever (ADR-001 D3–D5); fail closed so the kind-derived
 			// fallback runs instead (D14).
 			droppedLetter = true
+		}
+		if unicode.IsMark(r) && afterLetter {
+			// A mark NFC could not compose (q with a combining tilde) still
+			// modifies the letter before it; folding would drop it and split the
+			// word there.
+			droppedLetter = true
+		}
+		if !unicode.IsMark(r) {
+			afterLetter = unicode.IsLetter(r)
 		}
 		folded.WriteString(f)
 	}

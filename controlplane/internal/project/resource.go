@@ -239,11 +239,13 @@ func deriveStorageName(labelPlural, label string, s *spec.ProjectSpec) string {
 // snakeCase folds arbitrary text into a lower_snake_case identifier that
 // satisfies spec.IsStorageName: lowercase [a-z0-9_], single underscores, no
 // leading digit or underscore, no trailing underscore. It returns "" when the
-// text has no usable alphanumeric content, so callers can fall back.
+// text has no usable alphanumeric content, so callers can fall back. It folds
+// spec.CanonicalLabel(text), so canonically equivalent labels (NFC and NFD)
+// derive the same frozen table or column name, as they mint the same symbol.
 func snakeCase(text string) string {
 	var b strings.Builder
 	prevUnderscore := false
-	for _, r := range strings.ToLower(text) {
+	for _, r := range strings.ToLower(spec.CanonicalLabel(text)) {
 		switch {
 		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
 			b.WriteRune(r)

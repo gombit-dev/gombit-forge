@@ -270,11 +270,13 @@ func derivePageSlug(label string, s *spec.ProjectSpec) string {
 // kebabCase folds arbitrary text into a lower-kebab-case slug that satisfies
 // spec.IsSlug: lowercase [a-z0-9-], single hyphens, no leading digit or hyphen,
 // no trailing hyphen. It returns "" when the text has no usable alphanumeric
-// content, so callers can fall back.
+// content, so callers can fall back. It folds spec.CanonicalLabel(text), so
+// canonically equivalent labels (NFC and NFD) derive the same slug, as they
+// mint the same symbol.
 func kebabCase(text string) string {
 	var b strings.Builder
 	prevHyphen := false
-	for _, r := range strings.ToLower(text) {
+	for _, r := range strings.ToLower(spec.CanonicalLabel(text)) {
 		switch {
 		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
 			b.WriteRune(r)
