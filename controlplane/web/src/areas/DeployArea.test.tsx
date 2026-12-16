@@ -50,6 +50,47 @@ describe("DeployArea", () => {
     expect(screen.getByText(/sha256:cafe/)).toBeInTheDocument();
   });
 
+  it("clears the previous deployment and target when selecting a different build", async () => {
+    const jobs = [
+      { id: 5, project_id: PROJECT.id, status: "succeeded", cloud_build_id: "bld_5" },
+      { id: 4, project_id: PROJECT.id, status: "succeeded", cloud_build_id: "bld_4" },
+    ];
+    const environments = [
+      { id: "env_prod", name: "production", kind: "persistent" },
+      { id: "env_stg", name: "staging", kind: "persistent" },
+    ];
+    mockApi((url) => {
+      if (url.endsWith("/organizations")) return { status: 200, body: { data: [ORG] } };
+      if (url.endsWith(`/organizations/${ORG.id}/projects`)) return { status: 200, body: { data: [PROJECT] } };
+      if (url.endsWith(`/projects/${PROJECT.id}/build-jobs`)) return { status: 200, body: { data: jobs } };
+      if (url.includes("/build-jobs/") && url.includes("/logs")) return { status: 200, body: { data: [] } };
+      const job = jobs.find(({ id }) => url.endsWith(`/build-jobs/${id}`));
+      if (job) return { status: 200, body: { data: job } };
+      if (url.endsWith(`/projects/${PROJECT.id}/environments`)) return { status: 200, body: { data: environments } };
+      if (url.endsWith(`/projects/${PROJECT.id}/environments/env_prod/deployments`)) {
+        return {
+          status: 202,
+          body: { data: { id: "dep_5", environment_id: "env_prod", build_id: "bld_5", status: "healthy" } },
+        };
+      }
+      return { status: 404 };
+    });
+
+    render(<DeployArea />);
+    await selectAcmeCRM();
+    const user = userEvent.setup();
+    await screen.findByRole("option", { name: /production/ });
+    await user.selectOptions(screen.getByRole("combobox", { name: "Target environment" }), "env_prod");
+    await user.click(screen.getByRole("button", { name: "Deploy build to production" }));
+    expect(await screen.findByLabelText("Deployment status")).toHaveTextContent("Live");
+
+    await user.click(screen.getByRole("button", { name: /build #4/ }));
+
+    expect(screen.queryByLabelText("Deployment status")).not.toBeInTheDocument();
+    await screen.findByRole("option", { name: /production/ });
+    expect(screen.getByRole("combobox", { name: "Target environment" })).toHaveValue("");
+  });
+
   it("shows an empty state for a project with no builds", async () => {
     mockApi((url) => {
       if (url.endsWith("/organizations")) return { status: 200, body: { data: [ORG] } };
