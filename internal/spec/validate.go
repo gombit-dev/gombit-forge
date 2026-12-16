@@ -622,6 +622,11 @@ func (v *validator) validatePages() {
 // A missing block is deliberately allowed: it means "use the defaults" (a
 // table page with no explicit columns falls back to the resource's configured
 // list fields), which is well defined. Only a contradictory block is an error.
+//
+// An empty block is a missing block here too, judged by the same predicate the
+// codec uses to drop it (#299): it encodes and hashes as absent, so it must
+// validate as absent, or validity would depend on whether the spec went
+// through Clone first.
 func (v *validator) validatePageConfigMatchesType(page *Page, path string) {
 	permitted := map[PageType]string{
 		PageResourceTable:  "table",
@@ -634,9 +639,9 @@ func (v *validator) validatePageConfigMatchesType(page *Page, path string) {
 		name string
 		set  bool
 	}{
-		{"table", page.Table != nil},
-		{"form", page.Form != nil},
-		{"dashboard", page.Dashboard != nil},
+		{"table", nilIfEmpty(page.Table) != nil},
+		{"form", nilIfEmpty(page.Form) != nil},
+		{"dashboard", nilIfEmpty(page.Dashboard) != nil},
 	}
 
 	for _, block := range present {

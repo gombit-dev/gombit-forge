@@ -438,7 +438,7 @@ func TestValidateRejects(t *testing.T) {
 		{
 			name: "dashboard page carrying a table block",
 			mutate: func(s *ProjectSpec) {
-				s.Pages[0].Table = &TableConfig{}
+				s.Pages[0].Table = &TableConfig{PageSize: 10}
 			},
 			wantAny: CodePageMismatch,
 		},
@@ -452,7 +452,9 @@ func TestValidateRejects(t *testing.T) {
 		{
 			name: "resource page carrying a dashboard block",
 			mutate: func(s *ProjectSpec) {
-				s.Pages[1].Dashboard = &DashboardConfig{}
+				s.Pages[1].Dashboard = &DashboardConfig{
+					CountCards: []DashboardCard{{Label: "Customers", Resource: fixCustomer}},
+				}
 			},
 			wantAny: CodePageMismatch,
 		},

@@ -44,17 +44,38 @@ func Marshal(s *ProjectSpec) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// canonical returns a copy of s with every always-emitted collection non-nil.
+// canonical returns a copy of s with every always-emitted collection non-nil
+// and every empty optional block nil.
 //
 // Collections tagged omitempty need no treatment: nil and empty both vanish
 // from the output, so they are already canonical. Only the always-emitted
 // ones (resources, pages, navigation, fields) can differ, and those are
-// normalized here. The input is copied rather than mutated so callers never
-// observe Marshal rewriting their spec.
+// normalized here.
+//
+// The optional blocks (branding, and a page's table, form and dashboard) are
+// pointers, so omitempty drops only a nil one: an empty block would encode as
+// {} although it means the same as an absent one, "use the defaults". Those
+// are dropped here so both share a digest (#299).
+//
+// The input is copied rather than mutated so callers never observe Marshal
+// rewriting their spec.
 func canonical(s *ProjectSpec) *ProjectSpec {
 	clone := *s
-	clone.Pages = nonNil(s.Pages)
 	clone.Navigation = nonNil(s.Navigation)
+	clone.Branding = nilIfEmpty(s.Branding)
+
+	clone.Pages = make([]*Page, len(s.Pages))
+	for i, page := range s.Pages {
+		if page == nil {
+			// Invalid; preserved for the same reason as a nil resource below.
+			continue
+		}
+		pageClone := *page
+		pageClone.Table = nilIfEmpty(page.Table)
+		pageClone.Form = nilIfEmpty(page.Form)
+		pageClone.Dashboard = nilIfEmpty(page.Dashboard)
+		clone.Pages[i] = &pageClone
+	}
 
 	clone.Resources = make([]*Resource, len(s.Resources))
 	for i, resource := range s.Resources {
@@ -80,6 +101,22 @@ func nonNil[T any](values []T) []T {
 		return []T{}
 	}
 	return values
+}
+
+// nilIfEmpty replaces a block that would encode as {} with nil.
+//
+// Emptiness is judged by the encoding itself rather than by a field-by-field
+// check, so a field added to a block later is covered without touching this:
+// a field that would encode is never treated as empty, and a block is never
+// dropped while it carries data.
+func nilIfEmpty[T any](block *T) *T {
+	if block == nil {
+		return nil
+	}
+	if data, err := json.Marshal(block); err == nil && string(data) == "{}" {
+		return nil
+	}
+	return block
 }
 
 // Unmarshal decodes canonical JSON into a ProjectSpec.
