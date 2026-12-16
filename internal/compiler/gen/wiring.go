@@ -40,16 +40,16 @@ func Wiring(g *graph.Graph, module string) ([]File, error) {
 	b.WriteString(Banner)
 	b.WriteString("\n\npackage forge_generated\n\n")
 
-	// Imports: framework, each resource's generated package, and — for a
-	// resource with lifecycle hooks — its user-owned extension package, aliased
-	// <pkg>ext because it shares the generated package's name. Generated code
-	// referencing user code is intended here (ADR-001 §34): the composition root
-	// is where the two ownership domains meet, by an ordinary import, never a
-	// rewrite of user code.
+	// Imports: framework, each resource's generated package under its
+	// ImportAlias, and — for a resource with lifecycle hooks — its user-owned
+	// extension package, aliased <pkg>ext because it shares the generated
+	// package's name. Generated code referencing user code is intended here
+	// (ADR-001 §34): the composition root is where the two ownership domains
+	// meet, by an ordinary import, never a rewrite of user code.
 	b.WriteString("import (\n")
 	fmt.Fprintf(&b, "\t%q\n\n", "github.com/gombit-dev/gombit/framework")
 	for _, resource := range g.Resources {
-		fmt.Fprintf(&b, "\t%q\n", module+"/"+PackageDir(resource))
+		fmt.Fprintf(&b, "\t%s %q\n", ImportAlias(PackageName(resource)), module+"/"+PackageDir(resource))
 	}
 	for _, resource := range g.Resources {
 		if len(resource.Spec.Hooks) == 0 {
@@ -67,11 +67,10 @@ func Wiring(g *graph.Graph, module string) ([]File, error) {
 		if len(resource.Spec.Hooks) == 0 {
 			continue
 		}
-		pkg := PackageName(resource)
-		fmt.Fprintf(&b, "\t%s.Register%sHooks(%sext.Hooks{})\n", pkg, resource.CodeName(), pkg)
+		fmt.Fprintf(&b, "\t%s.Register%sHooks(%sext.Hooks{})\n", ImportAlias(PackageName(resource)), resource.CodeName(), PackageName(resource))
 	}
 	for _, resource := range g.Resources {
-		pkg := PackageName(resource)
+		pkg := ImportAlias(PackageName(resource))
 		fmt.Fprintf(&b, "\t%s.Register(app)\n", pkg)
 		if resource.Spec.Behavior.AdminVisible {
 			fmt.Fprintf(&b, "\tif err := %s.RegisterAdmin(app); err != nil {\n", pkg)
@@ -85,4 +84,16 @@ func Wiring(g *graph.Graph, module string) ([]File, error) {
 		return nil, err
 	}
 	return []File{file}, nil
+}
+
+// ImportAlias is the name a file outside a resource's generated package binds
+// that package to: "forge" plus its package name. register.go and the
+// scaffold's database.go (compiler.RegisterPlatformModels) both import it this
+// way, never by the bare package name, so no fold can shadow an identifier the
+// importing file uses: the predeclared error and nil, a parameter such as
+// AutoMigrate's db or RegisterAll's app, or init, which cannot be an import
+// name at all (#289, #265). Gombit's own makemigrations loader aliases every
+// model import for the same reason.
+func ImportAlias(packageName string) string {
+	return "forge" + packageName
 }

@@ -76,6 +76,68 @@ func IsReservedCodeName(name string) bool {
 	return reserved
 }
 
+// ResourcePackageName is the Go package name, and directory basename, of a
+// resource's generated code: its frozen code symbol in lower case. It is the
+// fold the generator uses (gen.PackageName), kept here so the reservation below
+// and the generator fold the same way.
+func ResourcePackageName(codeName string) string {
+	return strings.ToLower(codeName)
+}
+
+// reservedResourcePackages are the package names a resource may not fold to,
+// besides the Go keywords: the names the go tool treats specially and the one
+// directory the generator itself owns. The fold is both the directory basename
+// and the package clause, so this is the union of both go/build rules, derived
+// from go/build rather than accumulated from examples:
+//
+//	main           needs a func main and cannot be imported (package clause)
+//	documentation  go/build adds .go files in `package documentation` to
+//	               IgnoredGoFiles, so the model would be dropped (package clause)
+//	internal       an import-boundary directory; cmd/ could not import the model
+//	testdata       a directory go/build ignores, so the compile gate never sees it
+//	extension      the generator's shared extension package (gen.ExtensionPackage)
+//	               lives in that directory, so the model would land in the
+//	               package its own fields.go imports, an import cycle
+//
+// go/build's only special package clause is "documentation" (build.go: the
+// sole `pkg == "..."` check when collecting files); its only ignored directory
+// forms are "testdata" and names beginning "." or "_". A fold of an exported
+// identifier cannot begin "." or "_", and "vendor" is an ordinary package in
+// module mode (verified against the go tool), so neither is reserved.
+//
+// The name a package is imported under is not a reason to reserve it: every
+// file outside the package imports it under an alias (gen.ImportAlias), so a
+// fold that is a predeclared identifier (error, nil, make) or init builds.
+var reservedResourcePackages = map[string]string{
+	"main":          "a package that needs a func main and cannot be imported",
+	"documentation": "a package clause the go tool ignores, so the generated model would be dropped from the build",
+	"internal":      "an internal-import-boundary directory the application shell could not import",
+	"testdata":      "a directory the go tool ignores, so the generated model would be invisible to the build",
+	"extension":     "the shared extension package's directory, so the generated model would import its own package (an import cycle)",
+}
+
+// ReservedResourceCodeName reports whether a resource code symbol folds
+// (ResourcePackageName) to a package name a generated application cannot use,
+// and if so why: a Go keyword ("Type" folds to package type) or one of
+// reservedResourcePackages. It is the one predicate both the resource symbol
+// allocator (Mint, so "Extension" mints Extension2) and the generator's backstop
+// consult, so the two cannot disagree (ADR-001 §12: reserve, don't discover).
+func ReservedResourceCodeName(codeName string) (reason string, reserved bool) {
+	name := ResourcePackageName(codeName)
+	if IsGoKeyword(name) {
+		return "a Go keyword, which cannot name a package", true
+	}
+	reason, reserved = reservedResourcePackages[name]
+	return reason, reserved
+}
+
+// IsReservedResourceCodeName is ReservedResourceCodeName as the predicate Mint
+// takes for NamespaceResource.
+func IsReservedResourceCodeName(codeName string) bool {
+	_, reserved := ReservedResourceCodeName(codeName)
+	return reserved
+}
+
 // GeneratedModelFieldName is the Go struct-field name a field contributes to its
 // resource's generated model: the frozen code symbol for a scalar, and the code
 // symbol plus "ID" for a belongs_to (GORM's foreign-key convention — the

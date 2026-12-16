@@ -66,9 +66,13 @@ func Models(g *graph.Graph) ([]File, error) {
 // here (build health, not spec validity — ADR-001 §36):
 //
 //   - The folded name must be a legal, importable package identifier. It must
-//     not be a Go keyword ("Type" → package type) nor a directory basename the
-//     go tool treats specially (see reservedPackageNames): main, internal or
-//     testdata each break the build or hide the model.
+//     not be a Go keyword ("Type" → package type), a directory basename the
+//     go tool treats specially (main, internal, testdata each break the build
+//     or hide the model) or the shared extension package's directory. That is
+//     spec.ReservedResourceCodeName, which the resource symbol allocator
+//     consults too; this is the backstop for a symbol it did not mint. A
+//     predeclared identifier (error, nil, make) or init is fine: every file
+//     outside the package imports it under ImportAlias, so it shadows nothing.
 //   - Two resources must not fold to the same package. "Customer" and
 //     "CUSTOMER" are distinct code symbols the validator accepts, but both
 //     fold to package customer and the same PackageDir, so one model.go would
@@ -81,12 +85,7 @@ func validatePackages(g *graph.Graph) error {
 	for _, resource := range g.Resources {
 		name := PackageName(resource)
 
-		if spec.IsGoKeyword(name) {
-			return fmt.Errorf(
-				"gen: resource %s code_name %q folds to the Go keyword package name %q; rename the resource code symbol",
-				resource.Spec.ID, resource.CodeName(), name)
-		}
-		if reason, reserved := reservedPackageNames[name]; reserved {
+		if reason, reserved := spec.ReservedResourceCodeName(resource.CodeName()); reserved {
 			return fmt.Errorf(
 				"gen: resource %s code_name %q folds to package %q, %s; rename the resource code symbol",
 				resource.Spec.ID, resource.CodeName(), name, reason)

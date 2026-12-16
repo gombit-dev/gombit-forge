@@ -60,7 +60,10 @@ func (s *Service) AddResource(ctx context.Context, projectID uint, label, labelP
 
 		ledger := resourceLedger(candidate)
 		resID := spec.MustNewID(spec.KindResource)
-		codeName, err := spec.Mint(ledger, spec.NamespaceResource, label, resID, nil)
+		// A symbol whose package fold the generated app cannot use (a Go keyword,
+		// main, extension, …) is skipped here, so "Extension" mints Extension2
+		// rather than a project that fails at export (ADR-001 §12).
+		codeName, err := spec.Mint(ledger, spec.NamespaceResource, label, resID, spec.IsReservedResourceCodeName)
 		if err != nil {
 			return fmt.Errorf("mint resource symbol: %w", err)
 		}

@@ -71,9 +71,9 @@ func TestRegisterPlatformModels(t *testing.T) {
 	}
 	got := string(out)
 	for _, want := range []string{
-		`"example.com/app/internal/forge_generated/customer"`,
-		`"example.com/app/internal/forge_generated/invoice"`,
-		"\t\t&product.Product{},\n\t\t&customer.Customer{},\n\t\t&invoice.Invoice{},\n\t)",
+		`forgecustomer "example.com/app/internal/forge_generated/customer"`,
+		`forgeinvoice "example.com/app/internal/forge_generated/invoice"`,
+		"\t\t&product.Product{},\n\t\t&forgecustomer.Customer{},\n\t\t&forgeinvoice.Invoice{},\n\t)",
 		// The scaffold's own models and doc stay as they were.
 		"\t\t&auth.User{},\n",
 		"// listed here, so the two sources never disagree.\n" + platformAutoMigrateNote + "func AutoMigrate(",
@@ -93,10 +93,12 @@ func TestRegisterPlatformModels(t *testing.T) {
 	}
 }
 
-// A generated package named like one the file imports is aliased, so the
-// scaffold's product package and a Forge resource called product both resolve.
+// A generated package is always imported under its alias, so the scaffold's
+// product package and a Forge resource called product both resolve, and a
+// resource called Error or Db shadows neither the predeclared error nor
+// AutoMigrate's db parameter (#289, #265).
 func TestRegisterPlatformModelsAliasesATakenName(t *testing.T) {
-	out, err := RegisterPlatformModels([]byte(scaffoldPlatformDatabase), forgeModels("Product", "Database"))
+	out, err := RegisterPlatformModels([]byte(scaffoldPlatformDatabase), forgeModels("Product", "Database", "Error", "Db"))
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
@@ -104,7 +106,9 @@ func TestRegisterPlatformModelsAliasesATakenName(t *testing.T) {
 	for _, want := range []string{
 		`forgeproduct "example.com/app/internal/forge_generated/product"`,
 		`forgedatabase "example.com/app/internal/forge_generated/database"`,
-		"\t\t&product.Product{},\n\t\t&forgeproduct.Product{},\n\t\t&forgedatabase.Database{},\n\t)",
+		`forgeerror "example.com/app/internal/forge_generated/error"`,
+		`forgedb "example.com/app/internal/forge_generated/db"`,
+		"\t\t&product.Product{},\n\t\t&forgeproduct.Product{},\n\t\t&forgedatabase.Database{},\n\t\t&forgeerror.Error{},\n\t\t&forgedb.Db{},\n\t)",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output missing %q:\n%s", want, got)
@@ -113,7 +117,7 @@ func TestRegisterPlatformModelsAliasesATakenName(t *testing.T) {
 
 	src := strings.Replace(scaffoldPlatformDatabase, "import (\n", "import (\n\tforgeproduct \"example.com/other\"\n", 1)
 	if _, err := RegisterPlatformModels([]byte(src), forgeModels("Product")); err == nil {
-		t.Error("both names taken: want an error, got nil")
+		t.Error("alias taken: want an error, got nil")
 	}
 }
 
@@ -153,7 +157,7 @@ func TestApplyPlatformModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(got), "&customer.Customer{}") {
+	if !strings.Contains(string(got), "&forgecustomer.Customer{}") {
 		t.Errorf("platform file not updated:\n%s", got)
 	}
 }
@@ -172,7 +176,7 @@ func TestRegisterPlatformModelsOtherLayouts(t *testing.T) {
 				t.Fatalf("register: %v", err)
 			}
 			got := string(out)
-			for _, want := range []string{`"example.com/app/internal/forge_generated/customer"`, "&customer.Customer{}", platformAutoMigrateNote} {
+			for _, want := range []string{`forgecustomer "example.com/app/internal/forge_generated/customer"`, "&forgecustomer.Customer{}", platformAutoMigrateNote} {
 				if !strings.Contains(got, want) {
 					t.Errorf("output missing %q:\n%s", want, got)
 				}

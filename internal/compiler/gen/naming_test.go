@@ -92,15 +92,18 @@ func TestPackageNameKeywordRejected(t *testing.T) {
 // directory basename the go tool treats specially. Each would build-break or
 // hide the model:
 //
-//	main      package main needs a func main and is not importable
-//	internal  cmd/ cannot import an internal package
-//	testdata  the go tool ignores testdata, so the compile gate never sees it
+//	main       package main needs a func main and is not importable
+//	internal   cmd/ cannot import an internal package
+//	testdata   the go tool ignores testdata, so the compile gate never sees it
+//	extension  the shared extension package's directory; the resource's
+//	           fields.go would import its own package (an import cycle)
 func TestPackageNameReservedRejected(t *testing.T) {
 	cases := map[string]struct{ code, storage string }{
 		"main":          {"Main", "mains"},
 		"documentation": {"Documentation", "docs"},
 		"internal":      {"Internal", "internals"},
 		"testdata":      {"TestData", "test_data"},
+		"extension":     {"Extension", "extensions"},
 	}
 	for pkg, c := range cases {
 		t.Run(pkg, func(t *testing.T) {
@@ -136,6 +139,47 @@ func TestPackageFoldCollidingWithImportRejected(t *testing.T) {
 				t.Errorf("Wiring must reject a resource folding to imported package %q", strings.ToLower(name))
 			}
 		})
+	}
+}
+
+// TestPackageFoldNearMissesAccepted is the over-reject side of the backstop.
+// Every file outside a resource's package imports it under ImportAlias, so a
+// fold that is a predeclared identifier, a builtin, init or a name the
+// importing files use (db, app) is legal, and so is a name that only starts or
+// ends like a reserved one. Each of these builds on main; rejecting one would
+// strand a project whose frozen symbol cannot be renamed.
+// TestResourcePackageNamesBuild (internal/compiler) builds the first ones.
+func TestPackageFoldNearMissesAccepted(t *testing.T) {
+	for _, name := range []string{
+		"Error", "Nil", "Init", "Db", "App", "Make", "Complex", "Copy", "Cap", "Print", "String", "Any",
+		"Errors", "Initial", "Extensions", "Nils", "Mains", "Types",
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := oneResourceGraph(t, name, "things", field("Name", "name", spec.TypeString))
+			g.Resources[0].Spec.Behavior.AdminVisible = true
+			if err := Validate(g); err != nil {
+				t.Errorf("Validate: %v", err)
+			}
+			if _, err := Models(g); err != nil {
+				t.Errorf("Models: %v", err)
+			}
+			if _, err := Handlers(g); err != nil {
+				t.Errorf("Handlers: %v", err)
+			}
+			if _, err := Wiring(g, "example.com/app"); err != nil {
+				t.Errorf("Wiring: %v", err)
+			}
+		})
+	}
+}
+
+// TestExtensionPackageIsReserved keeps the spec's reservation in step with the
+// directory the extension stage writes: spec cannot import this package, so it
+// names the directory itself.
+func TestExtensionPackageIsReserved(t *testing.T) {
+	code := strings.ToUpper(ExtensionPackage[:1]) + ExtensionPackage[1:]
+	if spec.ResourcePackageName(code) != ExtensionPackage || !spec.IsReservedResourceCodeName(code) {
+		t.Errorf("a resource %q folding to ExtensionPackage %q must be reserved", code, ExtensionPackage)
 	}
 }
 

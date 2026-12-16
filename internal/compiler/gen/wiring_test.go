@@ -29,11 +29,12 @@ func TestWiringRegistersEveryResource(t *testing.T) {
 	for _, want := range []string{
 		"package forge_generated",
 		`"github.com/gombit-dev/gombit/framework"`,
-		`"example.com/app/internal/forge_generated/customer"`,
-		`"example.com/app/internal/forge_generated/invoice"`,
+		// Under ImportAlias, never the bare package name (#289, #265).
+		"\tforgecustomer \"example.com/app/internal/forge_generated/customer\"\n",
+		"\tforgeinvoice \"example.com/app/internal/forge_generated/invoice\"\n",
 		"func RegisterAll(app *framework.App) error",
-		"customer.Register(app)",
-		"invoice.Register(app)",
+		"\tforgecustomer.Register(app)\n",
+		"\tforgeinvoice.Register(app)\n",
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("register.go must contain %q", want)
@@ -46,7 +47,7 @@ func TestWiringRegistersEveryResource(t *testing.T) {
 func TestWiringAdminFollowsVisibility(t *testing.T) {
 	src := wiringSource(t, true, false)
 
-	if !strings.Contains(src, "customer.RegisterAdmin(app)") {
+	if !strings.Contains(src, "forgecustomer.RegisterAdmin(app)") {
 		t.Error("admin-visible customer must be admin-registered")
 	}
 	if strings.Contains(src, "invoice.RegisterAdmin(app)") {

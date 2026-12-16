@@ -95,6 +95,33 @@ func TestAddResourceMintsUniqueSymbols(t *testing.T) {
 	}
 }
 
+// TestAddResourceSkipsReservedPackageSymbol: a label whose code symbol would
+// fold to a package the generated app cannot use (extension, the generator's
+// own directory) mints the next free symbol instead, so the control plane never
+// commits a project that fails at export. A label that is only a predeclared
+// name (Error) keeps its symbol: the generated app imports it under an alias.
+func TestAddResourceSkipsReservedPackageSymbol(t *testing.T) {
+	db := dbtest.DB(t)
+	seedFKDeps(t, db)
+	svc := project.NewService(db)
+	ctx := context.Background()
+
+	p, _ := svc.CreateProject(ctx, 1, "Acme", "acme", 7)
+	for _, label := range []string{"Extension", "Error"} {
+		if res, err := svc.AddResource(ctx, p.ID, label, label+"s", 7); err != nil || res.Outcome != project.OutcomeCommitted {
+			t.Fatalf("add %s: outcome %v, err %v", label, res.Outcome, err)
+		}
+	}
+
+	s := headSpec(t, svc, p.ID)
+	if got := s.Resources[0].CodeName; got != "Extension2" {
+		t.Errorf("label Extension minted %q, want Extension2", got)
+	}
+	if got := s.Resources[1].CodeName; got != "Error" {
+		t.Errorf("label Error minted %q, want Error", got)
+	}
+}
+
 // TestRenameResourceIsNeutral: renaming edits labels only, so the transition is
 // ABI-neutral and the frozen code symbol is unchanged.
 func TestRenameResourceIsNeutral(t *testing.T) {

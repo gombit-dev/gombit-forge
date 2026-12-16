@@ -81,7 +81,7 @@ func TestBuildApplicationSource(t *testing.T) {
 		t.Errorf("composition root not written over the scaffold placeholder:\n%s", root)
 	}
 	// The scaffold's AutoMigrate list names the generated models.
-	if db := string(byPath[PlatformDatabasePath].Content); !strings.Contains(db, "&customer.Customer{},\n\t\t&invoice.Invoice{},") {
+	if db := string(byPath[PlatformDatabasePath].Content); !strings.Contains(db, "&forgecustomer.Customer{},\n\t\t&forgeinvoice.Invoice{},") {
 		t.Errorf("generated models not added to the scaffold's AutoMigrate:\n%s", db)
 	}
 	// Sanitization still applies to the assembled tree: the scaffold's .env secret

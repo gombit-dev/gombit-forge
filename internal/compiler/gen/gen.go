@@ -15,9 +15,9 @@ import (
 	"fmt"
 	"go/format"
 	"path"
-	"strings"
 
 	"github.com/gombit-dev/gombit-forge/internal/compiler/graph"
+	"github.com/gombit-dev/gombit-forge/internal/spec"
 )
 
 // GeneratedRoot is the compiler-owned directory every backend file lives
@@ -73,7 +73,7 @@ func PackageDir(resource *graph.Resource) string {
 // rather than the label keeps the package name stable across relabels. The
 // fold can still produce an illegal package name (a Go keyword, or "main") or
 // collide with another resource's fold; validatePackages rejects all of those
-// before any source is emitted.
+// before any source is emitted. The fold itself is spec.ResourcePackageName.
 func PackageName(resource *graph.Resource) string {
 	return packageNameForCodeName(resource.CodeName())
 }
@@ -83,7 +83,7 @@ func PackageName(resource *graph.Resource) string {
 // share, so a resource's package name is identical whether derived from a graph
 // node or from a bare code name.
 func packageNameForCodeName(codeName string) string {
-	return strings.ToLower(codeName)
+	return spec.ResourcePackageName(codeName)
 }
 
 // The field/accessor-namespace reservations — the gorm.Model promoted fields
@@ -141,30 +141,6 @@ func packageLevelSymbols(resource *graph.Resource) map[string]string {
 		symbols[name] = "a generated handler/registration symbol"
 	}
 	return symbols
-}
-
-// reservedPackageNames are names the go tool treats specially, so a resource
-// may not fold to one. Our fold is both the directory basename and the package
-// clause, so this is the union of both go/build rules — derived from go/build,
-// not accumulated from examples:
-//
-//	main           needs a func main and cannot be imported (package clause)
-//	documentation  go/build adds .go files in `package documentation` to
-//	               IgnoredGoFiles, so the model would be dropped (package clause)
-//	internal       an import-boundary directory; cmd/ could not import the model
-//	testdata       a directory go/build ignores, so the compile gate never sees it
-//
-// go/build's only special package clause is "documentation" (build.go: the
-// sole `pkg == "..."` check when collecting files); its only ignored directory
-// forms are "testdata" and names beginning "." or "_". A fold of an exported
-// identifier cannot begin "." or "_", and "vendor" is an ordinary package in
-// module mode (verified against the go tool), so neither is reserved. Go
-// keywords are rejected separately as invalid identifiers.
-var reservedPackageNames = map[string]string{
-	"main":          "a package that needs a func main and cannot be imported",
-	"documentation": "a package clause the go tool ignores, so the generated model would be dropped from the build",
-	"internal":      "an internal-import-boundary directory the application shell could not import",
-	"testdata":      "a directory the go tool ignores, so the generated model would be invisible to the build",
 }
 
 // reservedImportPackages are the base names of the third-party packages the

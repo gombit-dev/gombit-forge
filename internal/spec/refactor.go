@@ -108,7 +108,7 @@ func NormalizeIdentifiers(s *ProjectSpec, ledger *Ledger) (RefactorResult, error
 		if resource == nil {
 			continue
 		}
-		target := normalizedSymbol(cLedger, NamespaceResource, resource.Label, resource.ID, nil, resource.CodeName)
+		target := normalizedSymbol(cLedger, NamespaceResource, resource.Label, resource.ID, IsReservedResourceCodeName, resource.CodeName)
 		if target != resource.CodeName {
 			refreeze(cLedger, NamespaceResource, resource.CodeName, target, resource.ID)
 			resource.CodeName = target
@@ -147,14 +147,14 @@ func locateSymbol(s *ProjectSpec, entityID ID) (symbolLocation, error) {
 		if r == nil {
 			return symbolLocation{}, fmt.Errorf("spec: no resource %s to refactor", entityID)
 		}
-		// Resource type names reserve nothing beyond being exported and unique;
-		// uniqueness is enforced through the ledger's free check. Legality beyond
-		// exported+free (e.g. a collision with a generator-owned package-level
-		// symbol) is validated downstream by ClassifyEdit/spec.Validate/
-		// ValidateCandidate on the returned candidate — so a nil error from
-		// RefactorCodeName means "accepted as a candidate", not "fully legal to
-		// commit".
-		return symbolLocation{namespace: NamespaceResource, current: r.CodeName}, nil
+		// Resource type names reserve the symbols whose package fold a generated
+		// app cannot use (IsReservedResourceCodeName); uniqueness is enforced
+		// through the ledger's free check. Legality beyond that (e.g. a collision
+		// with a generator-owned package-level symbol) is validated downstream by
+		// ClassifyEdit/spec.Validate/ValidateCandidate on the returned candidate —
+		// so a nil error from RefactorCodeName means "accepted as a candidate",
+		// not "fully legal to commit".
+		return symbolLocation{namespace: NamespaceResource, current: r.CodeName, reserved: IsReservedResourceCodeName}, nil
 	case KindField:
 		for _, r := range s.Resources {
 			if r == nil {
