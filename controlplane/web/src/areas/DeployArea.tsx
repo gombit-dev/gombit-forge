@@ -157,7 +157,7 @@ export function DeployArea() {
               {/* A build can only be deployed once it has succeeded and Cloud has
                   content-addressed its artifact (cloud_build_id is set). */}
               {selected.status === "succeeded" && selected.cloud_build_id ? (
-                <DeployPanel projectID={projectID} cloudBuildID={selected.cloud_build_id} />
+                <DeployPanel key={selected.id} projectID={projectID} cloudBuildID={selected.cloud_build_id} />
               ) : selected.status === "succeeded" ? (
                 <p className="muted">Waiting for Gombit Cloud to finish content-addressing the artifact before it can be deployed.</p>
               ) : null}
