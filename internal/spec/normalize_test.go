@@ -181,6 +181,31 @@ func TestNormalizeCanonicallyEquivalentLabels(t *testing.T) {
 	}
 }
 
+// TestNormalizeMarkNotAfterLetterSeparates pins the other side of the
+// combining-mark rule. Only a mark that follows a letter fails closed; a mark
+// that follows anything else decorates a symbol, not a letter, and stays a word
+// separator. An emoji typed on a phone keyboard carries a variation selector
+// (U+FE0F), and a keycap carries one and an enclosing keycap (U+20E3), so
+// failing closed on every mark would freeze those labels as the kind fallback.
+// The NFC-stable singleton (ANGSTROM SIGN) composes to the Latin-1 letter the
+// fold table knows. The labels are written as escapes so an editor cannot
+// silently normalize them.
+func TestNormalizeMarkNotAfterLetterSeparates(t *testing.T) {
+	for _, c := range []struct{ label, want string }{
+		{"Rating \u2b50\ufe0f", "Rating"},   // emoji + VS16 after a word
+		{"\u2b50\ufe0f Rating", "Rating"},   // emoji + VS16 before a word
+		{"1\ufe0f\u20e3 count", "OneCount"}, // keycap: digit + VS16 + enclosing keycap
+		{"\u0301resume", "Resume"},          // leading combining mark
+		{"2\u0301 factor", "TwoFactor"},     // mark after a digit
+		{"total \u0301 due", "TotalDue"},    // mark after a space
+		{"\u212bngstr\u00f6m", "Angstrom"},  // NFC singleton: ANGSTROM SIGN composes to A-ring
+	} {
+		if got, ok := Normalize(c.label); !ok || got != c.want {
+			t.Errorf("Normalize(%+q) = (%q, %v), want (%q, true)", c.label, got, ok, c.want)
+		}
+	}
+}
+
 // TestCanonicalLabel: the shared label canonicalizer composes to NFC, so every
 // fold that calls it sees one spelling of canonically equivalent labels, and an
 // already-composed label passes through unchanged.
