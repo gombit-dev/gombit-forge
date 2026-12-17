@@ -248,9 +248,9 @@ func prepareCandidateWorkspace(workspace string, candidate *spec.ProjectSpec, mo
 
 // copyTree recursively copies the directory src into dst, preserving file modes.
 //
-// It skips dot-prefixed entries and node_modules: the typecheck needs the Go
-// skeleton, go.mod/go.sum and user extensions, not a scaffold's .env, .git or a
-// frontend's dependency tree. Skipping .env in particular keeps the random
+// It skips node_modules and dot-prefixed entries except the scaffold's
+// internal/web/static/.keep. Until the frontend is built, that file is the
+// only match for //go:embed all:static. Skipping .env keeps the random
 // GOMBIT_JWT_SECRET (AGENTS.md, "the scaffold is not byte-reproducible") out of
 // the copy, and skipping node_modules keeps the copy cheap.
 func copyTree(src, dst string) error {
@@ -272,7 +272,8 @@ func copyTree(src, dst string) error {
 			}
 			return os.MkdirAll(filepath.Join(dst, rel), 0o755)
 		}
-		if strings.HasPrefix(name, ".") {
+		staticPlaceholder := filepath.ToSlash(rel) == "internal/web/static/.keep" && d.Type().IsRegular()
+		if strings.HasPrefix(name, ".") && !staticPlaceholder {
 			return nil
 		}
 		return copyFile(p, filepath.Join(dst, rel), d)

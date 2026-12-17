@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/gombit-dev/gombit-forge/internal/compiler/gen"
+	"github.com/gombit-dev/gombit-forge/internal/gombit"
 	"github.com/gombit-dev/gombit-forge/internal/spec"
 	"github.com/gombit-dev/gombit-forge/internal/toolchaintest"
 )
@@ -215,6 +216,7 @@ func TestValidateNilToolchainIsUnavailable(t *testing.T) {
 func TestValidatePreparesWorkspace(t *testing.T) {
 	base, cand := breakingCandidate(t)
 	ws := seedWorkspace(t, base)
+	writeFile(t, ws, "internal/web/static/.keep", "")
 
 	tc := &fakeToolchain{available: true, t: t, inspect: func(t *testing.T, dir string) {
 		if dir == ws {
@@ -232,6 +234,9 @@ func TestValidatePreparesWorkspace(t *testing.T) {
 		if !exists(filepath.Join(dir, "internal/extensions/customer/hooks.go")) {
 			t.Error("user extension not copied into the candidate workspace")
 		}
+		if !exists(filepath.Join(dir, "internal/web/static/.keep")) {
+			t.Error("missing the scaffold's only embeddable static file")
+		}
 	}}
 
 	got, err := ValidateCandidate(context.Background(), CandidateRequest{
@@ -246,6 +251,57 @@ func TestValidatePreparesWorkspace(t *testing.T) {
 	// The throwaway workspace is removed after validation.
 	if tc.lastDir != "" && exists(tc.lastDir) {
 		t.Errorf("candidate workspace %q must be cleaned up", tc.lastDir)
+	}
+}
+
+// A fresh scaffold has no frontend build. Its //go:embed all:static relies
+// on a single .keep file, even when the edit only renames a Go resource.
+func TestValidateBreakingInGombitApp(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping gombit-app compile test in -short")
+	}
+	toolchaintest.RequireBinaries(t, gombit.DefaultBinary, "go")
+	ctx := t.Context()
+	cli := &gombit.CLI{}
+	version, err := cli.Version(ctx)
+	if err != nil {
+		t.Fatalf("gombit version: %v", err)
+	}
+	if err := gombit.CheckSupported(version); err != nil {
+		toolchaintest.Skipf(t, "installed toolchain unsupported: %v", err)
+	}
+
+	base, cand := breakingCandidate(t)
+	ws := filepath.Join(t.TempDir(), "app")
+	req, err := gombit.ScaffoldRequestFor(base, ws, testModule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.Scaffold(ctx, req); err != nil {
+		t.Fatalf("scaffold: %v", err)
+	}
+	files, err := Compile(base, testModule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Materialize(ws, files); err != nil {
+		t.Fatal(err)
+	}
+	writeAppFile(t, ws, CompositionRootPath, mustCompositionRoot(t, testModule))
+	runCmd(t, ctx, ws, nil, "go", "mod", "tidy")
+
+	tc := GoToolchain{}
+	if err := tc.Typecheck(ctx, ws); err != nil {
+		t.Fatalf("original scaffold: %v", err)
+	}
+	got, err := ValidateCandidate(ctx, CandidateRequest{
+		Workspace: ws, Module: testModule, Current: base, Candidate: cand,
+	}, tc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Outcome != OutcomeAccepted {
+		t.Fatalf("rename without user extensions: got %s (%s)", got.Outcome, got.Detail)
 	}
 }
 
@@ -309,7 +365,6 @@ func TestValidateBreakingNeedsWorkspaceAndModule(t *testing.T) {
 
 // TestGoToolchainTypechecks exercises the real GoToolchain against a tiny,
 // dependency-free module: a good tree builds, a broken one fails with detail.
-// This is the only test that shells out to `go`.
 func TestGoToolchainTypechecks(t *testing.T) {
 	toolchaintest.RequireBinaries(t, "go")
 	tc := GoToolchain{}
