@@ -204,10 +204,16 @@ func isDecimalLiteral(value string) bool {
 // Go's struct-tag unquoting nor GORM's ';'-separated tag grammar can
 // round-trip a value containing ';', '"', a backtick, a backslash, or a
 // control character: the tag either fails to unquote or is truncated at the
-// separator. A default that cannot be emitted is not a usable default, so the
-// validator rejects it here — keeping "spec-valid" in step with "emittable"
-// (the generator relies on this rather than re-deriving it).
+// separator. A value that starts or ends with an apostrophe is also rejected:
+// GORM trims every leading and trailing apostrophe from the tag value
+// (gorm.io/gorm/schema/field.go:265-266), so the edge apostrophe would be lost.
+// A default that cannot be emitted is not a usable default, so the validator
+// rejects it here — keeping "spec-valid" in step with "emittable" (the
+// generator relies on this rather than re-deriving it).
 func IsSafeDefaultValue(value string) (ok bool, bad string) {
+	if strings.HasPrefix(value, "'") || strings.HasSuffix(value, "'") {
+		return false, "'"
+	}
 	for _, r := range value {
 		switch {
 		case r == ';', r == '"', r == '`', r == '\\':

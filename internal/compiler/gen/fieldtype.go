@@ -149,12 +149,23 @@ func gormTag(field *graph.Field, mapping goMapping) (string, error) {
 // The value is validated against its type before it reaches here (a spec with
 // a bad default never builds a graph), so this only encodes it for the tag.
 //
-// String-valued defaults become SQL string literals, escaping an embedded
-// single quote by doubling it. The spec validator has already rejected values
-// that cannot round-trip a GORM struct tag (spec.IsSafeDefaultValue); the same
-// check is repeated here as a defensive assertion so a graph built by some
-// future path that skipped validation still fails loudly rather than emitting
-// a corrupted default.
+// String-valued defaults are wrapped in single quotes. GORM has two ways to
+// read that tag value, and the encoder must match the one GORM will pick:
+//
+//   - Raw mode: when the value contains both "(" and ")", GORM treats the tag
+//     text as a SQL expression and splices it into the migration DDL verbatim
+//     (gorm.io/gorm/schema/field.go:231, migrator/migrator.go:104). An embedded
+//     apostrophe must therefore be doubled here, because no later layer escapes
+//     it.
+//   - Normal mode: every other value is trimmed of its surrounding quotes and
+//     the dialect escapes it when it builds the DDL or binds the insert
+//     default. Doubling an apostrophe here would escape it a second time and
+//     store a doubled quote (#282).
+//
+// The spec validator has already rejected values that cannot round-trip a GORM
+// struct tag (spec.IsSafeDefaultValue); the same check is repeated here as a
+// defensive assertion so a graph built by some future path that skipped
+// validation still fails loudly rather than emitting a corrupted default.
 func gormDefault(field *graph.Field) (string, error) {
 	value := *field.Spec.Default
 	switch field.Spec.Type {
@@ -164,7 +175,12 @@ func gormDefault(field *graph.Field) (string, error) {
 				"gen: default %q for field %s contains %q, which cannot be represented in a GORM struct tag",
 				value, field.Spec.ID, bad)
 		}
-		return "'" + strings.ReplaceAll(value, "'", "''") + "'", nil
+		// Mirror gorm.io/gorm/schema/field.go:231: a value with both parentheses
+		// takes the raw SQL path, where the tag text is the DDL literal.
+		if strings.Contains(value, "(") && strings.Contains(value, ")") {
+			return "'" + strings.ReplaceAll(value, "'", "''") + "'", nil
+		}
+		return "'" + value + "'", nil
 	default:
 		// Booleans, integers and decimals are validated to a safe token set
 		// (true/false, digits, sign, decimal point) and need no quoting.
