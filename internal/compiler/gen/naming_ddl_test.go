@@ -1,5 +1,3 @@
-//go:build cgo
-
 package gen
 
 import (
@@ -7,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/glebarez/sqlite"
 	"github.com/gombit-dev/gombit-forge/internal/spec"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
