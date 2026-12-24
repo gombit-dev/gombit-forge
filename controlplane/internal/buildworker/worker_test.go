@@ -331,6 +331,22 @@ func TestWorkerResumesABuildItStoppedFollowing(t *testing.T) {
 	}
 }
 
+// TestWorkerStoppedBeforeAnAnswerLeavesAFinishedBuild: a job can already show a
+// terminal Cloud status, when its worker stopped between storing that and the
+// outcome. Stopping the next worker before Cloud answers doesn't fail it either.
+func TestWorkerStoppedBeforeAnAnswerLeavesAFinishedBuild(t *testing.T) {
+	jobs := &fakeJobs{job: cloudbuild.BuildJob{ID: 1, CloudProjectID: "prj_cloud", CloudBuildID: "bld_1", CloudStatus: "succeeded"}}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	cloud := &fakeCloud{statuses: []string{"succeeded"}, digest: "sha256:cafe", hang: true, onGet: func(int) { stop() }}
+	if _, err := fastWorker(jobs, fakeRevs{}, fakeAsm{}, cloud).RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if jobs.failed != nil || jobs.succeeded != nil {
+		t.Fatalf("failed = %+v, succeeded = %+v; want the job still running", jobs.failed, jobs.succeeded)
+	}
+}
+
 // TestWorkerLeavesABuildThatHasNotSettled: a build still going at the track timeout
 // is left for a later claim, until its job is too old (#254).
 func TestWorkerLeavesABuildThatHasNotSettled(t *testing.T) {

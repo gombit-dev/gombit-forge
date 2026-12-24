@@ -258,7 +258,7 @@ func (w *Worker) process(ctx context.Context, job cloudbuild.BuildJob) {
 // fails because its build didn't settle.
 func (w *Worker) follow(ctx context.Context, job cloudbuild.BuildJob) {
 	final, err := w.track(ctx, &job)
-	if ctx.Err() != nil && !cloudTerminal(final.Status) {
+	if err != nil && ctx.Err() != nil {
 		w.log.Info("buildworker: stopped while following a cloud build; the next worker resumes it",
 			"job", job.ID, "cloud_build", job.CloudBuildID)
 		return
