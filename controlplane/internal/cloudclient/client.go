@@ -172,10 +172,14 @@ func (c *Client) GetBuild(ctx context.Context, cloudProjectID, buildID string) (
 	return b, nil
 }
 
-// GetBuildLogs reads a build's log lines from Cloud, optionally only those after
-// `since` (an RFC3339 timestamp) for tailing. §51 GET /builds/{buildID}/logs.
-// The build id addresses the log owner directly, so no Cloud project id is
-// needed. An empty `since` returns all lines.
+// GetBuildLogs reads a build's newest log lines from Cloud, optionally only those
+// at or after `since` (an RFC3339 timestamp) for tailing. §51
+// GET /builds/{buildID}/logs. The build id addresses the log owner directly, so
+// no Cloud project id is needed.
+//
+// It returns at most 100 lines, Cloud's default when no limit is sent, with or
+// without `since`. When more match, the older ones are left out and nothing in
+// the response says so.
 func (c *Client) GetBuildLogs(ctx context.Context, buildID, since string) ([]BuildLog, error) {
 	path := "/builds/" + buildID + "/logs"
 	if since != "" {
@@ -254,11 +258,11 @@ func (c *Client) GetDeployment(ctx context.Context, envID, deploymentID string) 
 	return d, nil
 }
 
-// GetDeploymentLogs reads a deployment's application logs from Cloud, optionally
-// only those after `since` (an RFC3339 timestamp) for tailing. §51
-// GET /deployments/{deploymentID}/logs. The deployment id addresses the log owner
-// directly, so no environment id is needed on the wire. An empty `since` returns
-// all lines.
+// GetDeploymentLogs reads a deployment's newest application log lines from Cloud,
+// optionally only those at or after `since` (an RFC3339 timestamp) for tailing.
+// §51 GET /deployments/{deploymentID}/logs. The deployment id addresses the log
+// owner directly, so no environment id is needed on the wire. It returns at most
+// 100 lines, as GetBuildLogs does.
 func (c *Client) GetDeploymentLogs(ctx context.Context, deploymentID, since string) ([]DeploymentLog, error) {
 	path := "/deployments/" + deploymentID + "/logs"
 	if since != "" {
