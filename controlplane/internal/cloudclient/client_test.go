@@ -2,6 +2,7 @@ package cloudclient
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -305,5 +306,77 @@ func TestClientNonEnvelopeError(t *testing.T) {
 	var ce *Error
 	if !errors.As(err, &ce) || ce.Status != http.StatusInternalServerError || ce.Code != "unexpected" {
 		t.Fatalf("error = %v, want 500 unexpected", err)
+	}
+}
+
+// logServer answers both log endpoints with lines entries of message each,
+// encoded as Cloud encodes them (encoding/json, which escapes <, > and &).
+func logServer(t *testing.T, lines int, message string) *Client {
+	t.Helper()
+	entry := map[string]string{"id": "log_1", "timestamp": "2026-01-01T00:00:01Z", "stream": "build", "message": message}
+	logs := make([]map[string]string, lines)
+	for i := range logs {
+		logs[i] = entry
+	}
+	body, err := json.Marshal(map[string]any{"data": map[string]any{"logs": logs}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	return &Client{BaseURL: srv.URL, Token: "tok"}
+}
+
+// TestClientReadsLargeLogs: Cloud answers with up to 100 lines of up to 8 KiB,
+// and JSON escaping can make each six times that, so a log response can be well
+// over the bound that fits every other endpoint. It must arrive whole (#209).
+func TestClientReadsLargeLogs(t *testing.T) {
+	message := strings.Repeat("<", 8192)
+	c := logServer(t, 100, message)
+
+	build, err := c.GetBuildLogs(context.Background(), "bld_1", "")
+	if err != nil {
+		t.Fatalf("GetBuildLogs: %v", err)
+	}
+	if len(build) != 100 || build[99].Message != message {
+		t.Errorf("build logs: got %d lines, want 100 whole ones", len(build))
+	}
+
+	app, err := c.GetDeploymentLogs(context.Background(), "dep_1", "")
+	if err != nil {
+		t.Fatalf("GetDeploymentLogs: %v", err)
+	}
+	if len(app) != 100 || app[99].Message != message {
+		t.Errorf("deployment logs: got %d lines, want 100 whole ones", len(app))
+	}
+}
+
+// TestClientRefusesOversizedResponse: a response over its bound is reported as
+// that, not decoded from a truncated body as if Cloud had sent broken JSON.
+func TestClientRefusesOversizedResponse(t *testing.T) {
+	big := `{"data":{"id":"` + strings.Repeat("x", 2<<20) + `"}}`
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(big))
+	}))
+	t.Cleanup(srv.Close)
+	c := &Client{BaseURL: srv.URL, Token: "tok"}
+
+	if _, err := c.GetBuild(context.Background(), "prj_1", "bld_1"); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Errorf("oversized response: err = %v, want one naming the bound", err)
+	}
+
+	if _, err := logServer(t, 400, strings.Repeat("<", 8192)).GetBuildLogs(context.Background(), "bld_1", ""); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Errorf("oversized logs: err = %v, want one naming the bound", err)
+	}
+
+	// An error status still wins: callers branch on it.
+	status = http.StatusBadGateway
+	var cloudErr *Error
+	if _, err := c.GetBuild(context.Background(), "prj_1", "bld_1"); !errors.As(err, &cloudErr) || cloudErr.Status != http.StatusBadGateway {
+		t.Errorf("oversized error response: err = %v, want an *Error with status 502", err)
 	}
 }
