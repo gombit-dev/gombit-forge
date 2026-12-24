@@ -77,7 +77,8 @@ type Owner struct {
 
 // AuthorizeURL builds the GitHub OAuth authorize URL for the connect flow. The
 // state is an opaque anti-CSRF token the caller mints and later verifies on the
-// callback; scope is "repo" so the token can create and push to a repository.
+// callback; scope is "repo" so the token can create and push to a repository. It
+// can't delete one: "delete_repo" would let it delete any repository of the user.
 func AuthorizeURL(cfg Config, state string) string {
 	q := url.Values{
 		"client_id":    {cfg.ClientID},
@@ -136,19 +137,6 @@ func CreateRepository(ctx context.Context, client *http.Client, cfg Config, toke
 		return Repo{}, err
 	}
 	return repo, nil
-}
-
-// DeleteRepository deletes owner/repo (GitHub returns 204). It rolls back a
-// repository that was created but never populated when a later export step
-// fails, so a retry isn't blocked by the leftover repo. Callers use it
-// best-effort — a non-204 (e.g. the repo is already gone) surfaces as an error
-// for the caller to log rather than fail the original operation on.
-func DeleteRepository(ctx context.Context, client *http.Client, cfg Config, token, owner, repo string) error {
-	req, err := jsonRequest(ctx, http.MethodDelete, cfg.apiBase()+"/repos/"+owner+"/"+repo, token, nil)
-	if err != nil {
-		return err
-	}
-	return do(client, req, http.StatusNoContent, nil)
 }
 
 // PushFiles pushes files to owner/repo as a single commit on branch via the Git
@@ -229,25 +217,17 @@ func PushFiles(ctx context.Context, client *http.Client, cfg Config, token, owne
 	return nil
 }
 
-// jsonRequest builds a request with the GitHub auth headers. A nil payload sends
-// no body and no Content-Type (for a bodyless DELETE); otherwise the payload is
-// JSON-encoded.
+// jsonRequest builds a request with a JSON payload and the GitHub auth headers.
 func jsonRequest(ctx context.Context, method, u, token string, payload any) (*http.Request, error) {
-	var body io.Reader
-	if payload != nil {
-		b, err := json.Marshal(payload)
-		if err != nil {
-			return nil, err
-		}
-		body = bytes.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, u, body)
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
-	if payload != nil {
-		req.Header.Set("Content-Type", "application/json")
+	req, err := http.NewRequestWithContext(ctx, method, u, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
 	}
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Authorization", "Bearer "+token)
 	return req, nil

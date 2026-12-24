@@ -212,6 +212,25 @@ func TestProcessExportFailureIsRecorded(t *testing.T) {
 	}
 }
 
+// TestProcessExportFailureNamesTheLeftoverRepository: the stored reason names
+// the repository a failed export left on GitHub, since it blocks another export
+// under that name until the user deletes it (#252). The cause stays out of it.
+func TestProcessExportFailureNamesTheLeftoverRepository(t *testing.T) {
+	job := sampleJob()
+	jobs := newFakeJobs(job)
+	exp := &fakeExporter{err: &ghexport.LeftoverError{FullName: "octo/my-app", Err: errors.New("push source: /tmp/build/x failed")}}
+	w := exportworker.New(jobs, fakeRevs{sp: &spec.ProjectSpec{}}, exp, 0, nil)
+
+	if _, err := w.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce returned error for a job failure: %v", err)
+	}
+	want := "source assembly or push to GitHub failed; the repository octo/my-app was already created on GitHub, " +
+		"so delete it or choose another name before exporting again"
+	if got := jobs.failed[job.ID]; got != want {
+		t.Errorf("stored failure = %q, want %q", got, want)
+	}
+}
+
 // TestMarkOutcomeSurvivesCancelledContext: even when the job's context is
 // already cancelled (a shutdown mid-job), the terminal outcome is still
 // recorded, and the Mark* write runs on a detached, non-cancelled context — so

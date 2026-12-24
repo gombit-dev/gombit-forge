@@ -12,9 +12,7 @@ package ghexport
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"strings"
-	"time"
 
 	"github.com/gombit-dev/gombit-forge/controlplane/internal/githubexport"
 	"github.com/gombit-dev/gombit-forge/internal/compiler"
@@ -39,9 +37,6 @@ type SpecSource interface {
 type Publisher interface {
 	CreateRepository(ctx context.Context, token, name string, private bool) (githubexport.Repo, error)
 	PushFiles(ctx context.Context, token, owner, repo, branch string, files []compiler.SourceFile, message string) error
-	// DeleteRepository rolls back a created-but-unpopulated repo when a later
-	// export step fails (best-effort).
-	DeleteRepository(ctx context.Context, token, owner, repo string) error
 }
 
 // Service orchestrates the export.
@@ -66,6 +61,23 @@ type Result struct {
 	// FullName is owner/repo.
 	FullName string
 }
+
+// LeftoverError is an export that failed after GitHub created its repository.
+// Forge can't delete the repository (githubexport.AuthorizeURL asks for no such
+// permission), and it blocks another export under that name, so the user has to
+// be told about it.
+type LeftoverError struct {
+	// FullName is the repository left behind, as owner/repo.
+	FullName string
+	// Err is why the export failed.
+	Err error
+}
+
+func (e *LeftoverError) Error() string {
+	return fmt.Sprintf("%v (repository %s left behind)", e.Err, e.FullName)
+}
+
+func (e *LeftoverError) Unwrap() error { return e.Err }
 
 // Export exports the project's head revision to a new GitHub repository named
 // repoName on the connected user's account. It creates the repo first so the
@@ -93,7 +105,8 @@ func (s *Service) Export(ctx context.Context, userID, projectID uint, repoName s
 // It creates the repo first so the generated go.mod's module path matches the
 // repository (github.com/owner/repo), assembles the application source for that
 // module, then pushes it as the initial commit. A user with no GitHub connection
-// surfaces the token store's error (githubconnect.ErrNotConnected).
+// surfaces the token store's error (githubconnect.ErrNotConnected), and a failure
+// after the repo exists is a *LeftoverError.
 func (s *Service) ExportSpec(ctx context.Context, userID uint, repoName string, private bool, projectSpec *spec.ProjectSpec, revisionRef string) (Result, error) {
 	if strings.TrimSpace(repoName) == "" {
 		return Result{}, fmt.Errorf("ghexport: a repository name is required")
@@ -111,10 +124,8 @@ func (s *Service) ExportSpec(ctx context.Context, userID uint, repoName string, 
 		return Result{}, fmt.Errorf("ghexport: create repository: %w", err)
 	}
 
-	// From here the repo exists without the export; on any failure roll it back
-	// so a retry with the same name isn't blocked by the leftover repo. Everything
-	// below uses the repo as GitHub created it, whose name can differ from
-	// repoName.
+	// From here the repo exists, so a failure leaves it behind. Everything below
+	// uses the repo as GitHub created it, whose name can differ from repoName.
 	owner := repo.Owner.Login
 	module := "github.com/" + repo.FullName
 	files, err := compiler.BuildApplicationSource(ctx, s.tc, compiler.ApplicationSourceRequest{
@@ -124,8 +135,7 @@ func (s *Service) ExportSpec(ctx context.Context, userID uint, repoName string, 
 		Provenance: compiler.NewProvenance(s.gombitVersion, revisionRef),
 	})
 	if err != nil {
-		s.rollback(ctx, token, owner, repo.Name)
-		return Result{}, fmt.Errorf("ghexport: assemble source: %w", err)
+		return Result{}, &LeftoverError{FullName: repo.FullName, Err: fmt.Errorf("ghexport: assemble source: %w", err)}
 	}
 
 	branch := repo.DefaultBranch
@@ -133,30 +143,8 @@ func (s *Service) ExportSpec(ctx context.Context, userID uint, repoName string, 
 		branch = "main"
 	}
 	if err := s.pub.PushFiles(ctx, token, owner, repo.Name, branch, files, "Initial export from Gombit Forge"); err != nil {
-		s.rollback(ctx, token, owner, repo.Name)
-		return Result{}, fmt.Errorf("ghexport: push source: %w", err)
+		return Result{}, &LeftoverError{FullName: repo.FullName, Err: fmt.Errorf("ghexport: push source: %w", err)}
 	}
 
 	return Result{RepoURL: repo.HTMLURL, FullName: repo.FullName}, nil
-}
-
-// rollback best-effort deletes a repo created earlier in a now-failed export, so
-// the user isn't left with a useless repo that also blocks a same-name retry.
-//
-// The cleanup must not inherit the cancellation that triggered it: a push that
-// died because ctx hit its deadline (a network timeout — the commonest way a
-// push dies mid-flight) would otherwise hand the delete an already-dead context,
-// the delete would no-op, and the orphan this exists to remove would survive. So
-// we detach from ctx's cancellation and give the delete its own short budget.
-//
-// A rollback failure can't fail the export — the caller returns the original
-// error, which is what actually went wrong — but it means a genuinely orphaned
-// repo, so it is logged rather than silently swallowed.
-func (s *Service) rollback(ctx context.Context, token, owner, repo string) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-	defer cancel()
-	if err := s.pub.DeleteRepository(ctx, token, owner, repo); err != nil {
-		slog.Error("ghexport: failed to roll back orphaned repository",
-			"owner", owner, "repo", repo, "error", err)
-	}
 }

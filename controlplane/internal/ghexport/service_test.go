@@ -75,8 +75,6 @@ type fakePublisher struct {
 		owner, repo, branch, message string
 		files                        []compiler.SourceFile
 	}
-	deleted            string
-	deletedCtxErr      error // ctx.Err() observed inside DeleteRepository
 	createErr, pushErr error
 }
 
@@ -100,18 +98,14 @@ func (f *fakePublisher) PushFiles(_ context.Context, _, owner, repo, branch stri
 	return f.pushErr
 }
 
-func (f *fakePublisher) DeleteRepository(ctx context.Context, _, _, repo string) error {
-	f.deleted = repo
-	f.deletedCtxErr = ctx.Err()
-	return nil
-}
-
 // errToolchain fails at scaffold, so BuildApplicationSource errors after the repo
-// is created — exercising rollback on an assembly failure.
+// is created.
 type errToolchain struct{}
 
+var errScaffold = errors.New("scaffold boom")
+
 func (errToolchain) Scaffold(context.Context, gombit.ScaffoldRequest) error {
-	return errors.New("scaffold boom")
+	return errScaffold
 }
 func (errToolchain) Tidy(context.Context, string) error                                 { return nil }
 func (errToolchain) MakeMigrations(context.Context, gombit.MakeMigrationsRequest) error { return nil }
@@ -157,11 +151,6 @@ func TestExport(t *testing.T) {
 	if pub.createdName != "my-app" || !pub.private {
 		t.Errorf("create repo name=%q private=%v", pub.createdName, pub.private)
 	}
-	// A successful export must never roll back — rollback is strictly a
-	// failure-path action.
-	if pub.deleted != "" {
-		t.Errorf("successful export must not roll back; deleted=%q", pub.deleted)
-	}
 	// The push targeted the created repo's owner/branch with a commit message.
 	if pub.pushed.owner != "octo" || pub.pushed.repo != "my-app" || pub.pushed.branch != "main" {
 		t.Errorf("push target = %+v", pub.pushed)
@@ -189,100 +178,67 @@ func TestExport(t *testing.T) {
 	}
 }
 
-// TestExportRollsBackOnPushError: a push failure after the repo is created must
-// delete the orphaned empty repo and return the error.
-func TestExportRollsBackOnPushError(t *testing.T) {
-	pub := &fakePublisher{pushErr: errors.New("push boom")}
-	svc := NewService(fakeTokens{token: "t"}, fakeSpecs{spec: minimalSpec(), ref: "r"}, fakeToolchain{}, pub, "v")
-	if _, err := svc.Export(context.Background(), 7, 3, "my-app", false); err == nil {
-		t.Fatal("push failure must error")
-	}
-	if pub.createdName != "my-app" {
-		t.Error("repo should have been created")
-	}
-	if pub.deleted != "my-app" {
-		t.Errorf("orphaned repo must be rolled back; deleted=%q", pub.deleted)
+// TestExportReportsTheLeftoverRepository: a failure after GitHub created the
+// repository names it, since Forge can't delete it (#252). The name is the one
+// GitHub created ("my app" becomes "my-app"), and the cause stays in the error.
+func TestExportReportsTheLeftoverRepository(t *testing.T) {
+	pushErr := errors.New("push boom")
+	for _, tc := range []struct {
+		name string
+		tool compiler.SourceToolchain
+		pub  *fakePublisher
+		want error
+	}{
+		{"failed push", fakeToolchain{}, &fakePublisher{pushErr: pushErr}, pushErr},
+		{"failed assembly", errToolchain{}, &fakePublisher{}, errScaffold},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := NewService(fakeTokens{token: "t"}, fakeSpecs{spec: minimalSpec(), ref: "r"}, tc.tool, tc.pub, "v")
+			_, err := svc.Export(context.Background(), 7, 3, "my app", false)
+			var leftover *LeftoverError
+			if !errors.As(err, &leftover) {
+				t.Fatalf("err = %v, want a LeftoverError", err)
+			}
+			if leftover.FullName != "octo/my-app" {
+				t.Errorf("leftover = %q, want octo/my-app", leftover.FullName)
+			}
+			if !errors.Is(err, tc.want) {
+				t.Errorf("err = %v, want it to wrap %v", err, tc.want)
+			}
+		})
 	}
 }
 
-// TestExportRollsBackOnAssembleError: an assembly failure after repo creation
-// must also roll the repo back.
-func TestExportRollsBackOnAssembleError(t *testing.T) {
-	pub := &fakePublisher{}
-	svc := NewService(fakeTokens{token: "t"}, fakeSpecs{spec: minimalSpec(), ref: "r"}, errToolchain{}, pub, "v")
-	if _, err := svc.Export(context.Background(), 7, 3, "my-app", false); err == nil {
-		t.Fatal("assembly failure must error")
-	}
-	if pub.deleted != "my-app" {
-		t.Errorf("orphaned repo must be rolled back after an assembly failure; deleted=%q", pub.deleted)
+// TestExportWithoutARepositoryLeavesNone: nothing is left behind when GitHub
+// didn't create the repository.
+func TestExportWithoutARepositoryLeavesNone(t *testing.T) {
+	createErr := errors.New("create boom")
+	svc := NewService(fakeTokens{token: "t"}, fakeSpecs{spec: minimalSpec(), ref: "r"}, fakeToolchain{}, &fakePublisher{createErr: createErr}, "v")
+	_, err := svc.Export(context.Background(), 7, 3, "my-app", false)
+	var leftover *LeftoverError
+	if !errors.Is(err, createErr) || errors.As(err, &leftover) {
+		t.Errorf("err = %v, want the create error and no leftover", err)
 	}
 }
 
 // TestExportUsesTheCreatedRepositoryName: GitHub may create the repository under
-// another name than the requested one ("my app" becomes "my-app"). The push, and
-// the rollback of either failure, must address the repository that exists: the
-// requested name is a 404, which leaves the created one orphaned (#208).
+// another name than the requested one ("my app" becomes "my-app"). The push must
+// address the repository that exists: the requested name is a 404 (#208).
 func TestExportUsesTheCreatedRepositoryName(t *testing.T) {
-	export := func(tc compiler.SourceToolchain, pub *fakePublisher) (Result, error) {
-		svc := NewService(fakeTokens{token: "t"}, fakeSpecs{spec: minimalSpec(), ref: "r"}, tc, pub, "v")
-		return svc.Export(context.Background(), 7, 3, "my app", false)
-	}
-
-	t.Run("push", func(t *testing.T) {
-		pub := &fakePublisher{}
-		res, err := export(fakeToolchain{}, pub)
-		if err != nil {
-			t.Fatalf("export: %v", err)
-		}
-		if pub.createdName != "my app" {
-			t.Errorf("requested name = %q, want it passed to GitHub as given", pub.createdName)
-		}
-		if pub.pushed.repo != "my-app" {
-			t.Errorf("pushed to %q, want the created repository my-app", pub.pushed.repo)
-		}
-		if res.FullName != "octo/my-app" {
-			t.Errorf("result = %+v", res)
-		}
-	})
-	t.Run("rollback after a failed push", func(t *testing.T) {
-		pub := &fakePublisher{pushErr: errors.New("push boom")}
-		if _, err := export(fakeToolchain{}, pub); err == nil {
-			t.Fatal("push failure must error")
-		}
-		if pub.deleted != "my-app" {
-			t.Errorf("rolled back %q, want the created repository my-app", pub.deleted)
-		}
-	})
-	t.Run("rollback after a failed assembly", func(t *testing.T) {
-		pub := &fakePublisher{}
-		if _, err := export(errToolchain{}, pub); err == nil {
-			t.Fatal("assembly failure must error")
-		}
-		if pub.deleted != "my-app" {
-			t.Errorf("rolled back %q, want the created repository my-app", pub.deleted)
-		}
-	})
-}
-
-// TestExportRollsBackUnderCancelledContext pins the WithoutCancel fix: when the
-// export's own context is already cancelled (a timed-out push, the commonest
-// orphan cause), rollback must still run the delete on a live, non-cancelled
-// context — not inherit the cancellation and no-op.
-func TestExportRollsBackUnderCancelledContext(t *testing.T) {
-	pub := &fakePublisher{pushErr: errors.New("push boom")}
+	pub := &fakePublisher{}
 	svc := NewService(fakeTokens{token: "t"}, fakeSpecs{spec: minimalSpec(), ref: "r"}, fakeToolchain{}, pub, "v")
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // export runs under an already-dead context
-
-	if _, err := svc.Export(ctx, 7, 3, "my-app", false); err == nil {
-		t.Fatal("push failure must error")
+	res, err := svc.Export(context.Background(), 7, 3, "my app", false)
+	if err != nil {
+		t.Fatalf("export: %v", err)
 	}
-	if pub.deleted != "my-app" {
-		t.Fatalf("rollback must run even under a cancelled export context; deleted=%q", pub.deleted)
+	if pub.createdName != "my app" {
+		t.Errorf("requested name = %q, want it passed to GitHub as given", pub.createdName)
 	}
-	if pub.deletedCtxErr != nil {
-		t.Errorf("rollback must detach from the cancelled context; delete saw ctx.Err()=%v", pub.deletedCtxErr)
+	if pub.pushed.repo != "my-app" {
+		t.Errorf("pushed to %q, want the created repository my-app", pub.pushed.repo)
+	}
+	if res.FullName != "octo/my-app" {
+		t.Errorf("result = %+v", res)
 	}
 }
 

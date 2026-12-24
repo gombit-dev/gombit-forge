@@ -11,6 +11,8 @@ package exportworker
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -50,6 +52,8 @@ type Exporter interface {
 const (
 	failLoadRevision = "could not load the revision to export"
 	failExport       = "source assembly or push to GitHub failed"
+	// failLeftover follows failExport when the export left its repository behind.
+	failLeftover = "; the repository %s was already created on GitHub, so delete it or choose another name before exporting again"
 )
 
 // Worker claims and processes export jobs.
@@ -111,7 +115,12 @@ func (w *Worker) process(ctx context.Context, job exportjob.ExportJob) {
 	}
 	res, err := w.exp.ExportSpec(ctx, job.UserID, job.RepoName, job.Private, sp, ref)
 	if err != nil {
-		w.fail(ctx, job, failExport, "export", err)
+		stored := failExport
+		var leftover *ghexport.LeftoverError
+		if errors.As(err, &leftover) {
+			stored += fmt.Sprintf(failLeftover, leftover.FullName)
+		}
+		w.fail(ctx, job, stored, "export", err)
 		return
 	}
 	rc, cancel := w.recordCtx(ctx)
@@ -135,8 +144,8 @@ func (w *Worker) fail(ctx context.Context, job exportjob.ExportJob, stored, stag
 // recordCtx detaches the terminal-outcome write from the job's context. If the
 // worker is shutting down and ctx is cancelled mid-job, the export aborts on
 // that cancellation — but the Mark* write must still land, or the job is stuck
-// running with no terminal state a poller can see. Same durability fix as the
-// ghexport rollback: drop the cancellation, keep a short budget of our own.
+// running with no terminal state a poller can see. So drop the cancellation and
+// keep a short budget of our own.
 func (w *Worker) recordCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 }
