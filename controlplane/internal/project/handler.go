@@ -851,6 +851,8 @@ func mapError(ctx context.Context, err error, action string) error {
 		return contract.WithContext(ctx, contract.Validation("invalid resource edit", map[string][]string{
 			"label": {"a resource label is required"},
 		}))
+	case errors.Is(err, ErrSlugTaken):
+		return contract.WithContext(ctx, contract.Conflict("the organization already has a project with this slug"))
 	case errors.Is(err, ErrNoSpec):
 		return contract.WithContext(ctx, contract.Conflict("project has no revisions yet"))
 	case errors.Is(err, ErrInvalidSpec):

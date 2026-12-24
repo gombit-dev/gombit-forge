@@ -23,6 +23,8 @@ var (
 	// ErrInvalidSpec means the candidate spec failed semantic validation; the
 	// wrapped error carries the diagnostics.
 	ErrInvalidSpec = errors.New("project: invalid spec")
+	// ErrSlugTaken means the organization already has a project with the slug.
+	ErrSlugTaken = errors.New("project: slug already used in the organization")
 	// ErrCorruptLineage means a project's HeadRevisionID points at a revision
 	// that does not exist — an impossible state, distinct from "no revisions
 	// yet". The API layer maps it to a 500, not a 404.
@@ -53,6 +55,10 @@ func (s *Service) CreateProject(ctx context.Context, orgID uint, name, slug stri
 	p := Project{OrganizationID: orgID, Name: name, Slug: slug, CreatedBy: createdBy}
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(&p).Error; err != nil {
+			// A new project isn't linked to Cloud, so its slug is all it can collide on.
+			if errors.Is(err, gorm.ErrDuplicatedKey) {
+				return ErrSlugTaken
+			}
 			return err
 		}
 		// Record project.created atomically with the row it describes (§23): if
