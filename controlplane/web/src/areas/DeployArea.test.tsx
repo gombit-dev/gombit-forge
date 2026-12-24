@@ -91,6 +91,61 @@ describe("DeployArea", () => {
     expect(screen.getByRole("combobox", { name: "Target environment" })).toHaveValue("");
   });
 
+  // #245: the log pane belongs to the selected build, so nothing of the previous
+  // one may stay under the new build's header.
+  it.each(["failed", "running"])("clears the previous build's logs and error when selecting a %s build", async (status) => {
+    const jobs = [
+      { id: 6, project_id: PROJECT.id, status: "failed" },
+      { id: 5, project_id: PROJECT.id, status },
+      { id: 4, project_id: PROJECT.id, status: "running" },
+    ];
+    const answer = (url: string) => {
+      if (url.endsWith("/organizations")) return { status: 200, body: { data: [ORG] } };
+      if (url.endsWith(`/organizations/${ORG.id}/projects`)) return { status: 200, body: { data: [PROJECT] } };
+      if (url.endsWith(`/projects/${PROJECT.id}/build-jobs`)) return { status: 200, body: { data: jobs } };
+      if (url.includes("/build-jobs/6/logs")) {
+        return { status: 200, body: { data: [{ timestamp: "2026-01-01T00:00:00Z", message: "line from build 6" }] } };
+      }
+      if (url.includes("/build-jobs/4/logs")) return { status: 500, body: { error: { code: "internal", message: "logs of build 4 failed" } } };
+      const job = jobs.find(({ id }) => url.endsWith(`/build-jobs/${id}`));
+      return job ? { status: 200, body: { data: job } } : { status: 404 };
+    };
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/build-jobs/5/logs")) return new Promise<Response>(() => {}); // never answers
+      const { status: code, body } = answer(url);
+      return jsonResponse(code, body);
+    }) as unknown as typeof fetch;
+
+    render(<DeployArea />);
+    await selectAcmeCRM();
+    const user = userEvent.setup();
+    expect(await screen.findByText(/line from build 6/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /build #5/ }));
+    expect(screen.getByLabelText("Build logs")).toHaveTextContent(/^Waiting for logs…$/);
+
+    await user.click(screen.getByRole("button", { name: /build #4/ }));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /build #5/ }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("says a finished build has no logs only once they have loaded", async () => {
+    const job = { id: 1, project_id: PROJECT.id, status: "failed" };
+    mockApi((url) => {
+      if (url.endsWith("/organizations")) return { status: 200, body: { data: [ORG] } };
+      if (url.endsWith(`/organizations/${ORG.id}/projects`)) return { status: 200, body: { data: [PROJECT] } };
+      if (url.endsWith(`/projects/${PROJECT.id}/build-jobs`)) return { status: 200, body: { data: [job] } };
+      if (url.includes("/build-jobs/1/logs")) return { status: 200, body: { data: [] } };
+      if (url.endsWith("/build-jobs/1")) return { status: 200, body: { data: job } };
+      return { status: 404 };
+    });
+    render(<DeployArea />);
+    await selectAcmeCRM();
+    expect(await screen.findByText("No logs.")).toBeInTheDocument();
+  });
+
   it("shows an empty state for a project with no builds", async () => {
     mockApi((url) => {
       if (url.endsWith("/organizations")) return { status: 200, body: { data: [ORG] } };

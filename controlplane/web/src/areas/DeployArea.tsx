@@ -16,7 +16,8 @@ export function DeployArea() {
   const [projectID, setProjectID] = useState<number | null>(null);
   const [jobs, setJobs] = useState<BuildJob[]>([]);
   const [selectedID, setSelectedID] = useState<number | null>(null);
-  const [logs, setLogs] = useState<BuildLog[]>([]);
+  // The selected build's logs; null until its first fetch answers.
+  const [logs, setLogs] = useState<BuildLog[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Load the project's build history on a project change. Newest first (the API
@@ -25,7 +26,6 @@ export function DeployArea() {
     setError(null);
     setJobs([]);
     setSelectedID(null);
-    setLogs([]);
     if (projectID == null) return;
     let active = true;
     listBuildJobs(projectID)
@@ -49,10 +49,10 @@ export function DeployArea() {
   // would need — a deliberate simplicity choice, with `since` available on the
   // endpoint for a future incremental tail.
   useEffect(() => {
-    if (selectedID == null) {
-      setLogs([]);
-      return;
-    }
+    // Drop what the previous build left behind, even if this one never answers.
+    setLogs(null);
+    if (selectedID == null) return;
+    setError(null);
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -141,8 +141,8 @@ export function DeployArea() {
                 )}
               </header>
               <pre className="build-logs" aria-label="Build logs" tabIndex={0}>
-                {logs.length === 0
-                  ? isBuildTerminal(selected.status)
+                {logs == null || logs.length === 0
+                  ? logs != null && isBuildTerminal(selected.status)
                     ? "No logs."
                     : "Waiting for logs…"
                   : logs.map((l, i) => (
