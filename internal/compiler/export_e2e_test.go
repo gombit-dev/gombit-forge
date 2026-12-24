@@ -18,13 +18,13 @@ import (
 // §32; P2/P5, D10/D11): a project exported from Forge is an ordinary Gombit
 // repository that builds and runs on its own, with no Forge runtime dependency.
 //
-// It compiles the sample spec into a scaffolded app, writes the export's README
-// and forge.json, then runs Export and extracts the archive into a fresh
-// directory outside the Forge module. From that extracted tree alone it asserts
-// no gombit-forge reference survives, builds the server, applies the migration on
-// a throwaway Postgres, boots it and confirms it serves — proving the exported
-// artifact (not just the in-place materialized tree, which TestM0EndToEnd
-// covers) stands on its own.
+// It compiles the sample spec, with a lifecycle hook, into a scaffolded app,
+// writes the export's README and forge.json, then runs Export and extracts the
+// archive into a fresh directory outside the Forge module. From that extracted
+// tree alone it asserts no gombit-forge reference survives, builds the server,
+// applies the migration on a throwaway Postgres, boots it and confirms it serves
+// — proving the exported artifact (not just the in-place materialized tree, which
+// TestM0EndToEnd covers) stands on its own.
 //
 // Like the M0 gate it drives the real toolchain and Postgres, so it needs
 // gombit, atlas, go and docker and skips in -short or when any is absent.
@@ -46,12 +46,13 @@ func TestExportBuildsAndRunsOutsideForge(t *testing.T) {
 	defer cancel()
 
 	const module = "example.com/app"
-	s := sampleSpec(t)
+	s := hookedSpec(t) // its wiring needs the extension stub (#263)
 
 	// --- assemble the full application source over the real toolchain --------
 	// BuildApplicationSource is the production Revision → ApplicationSource path:
-	// scaffold + Compile/Materialize + composition root + README/forge.json +
-	// tidy + migration, returned as the shared sanitized SourceFile collection.
+	// scaffold + Compile/Materialize + hook stubs + composition root +
+	// README/forge.json + tidy + migration, returned as the shared sanitized
+	// SourceFile collection.
 	sources, err := BuildApplicationSource(ctx, GombitToolchain{CLI: cli}, ApplicationSourceRequest{
 		Spec: s, Module: module, Name: "app",
 		Provenance: NewProvenance(version.String(), "e2e-revision"),
@@ -70,7 +71,9 @@ func TestExportBuildsAndRunsOutsideForge(t *testing.T) {
 
 	// The export carries its README, provenance and migration, and none of the
 	// excluded metadata.
-	for _, want := range []string{"README.md", "forge.json", "go.mod", "cmd/server/main.go"} {
+	for _, want := range []string{
+		"README.md", "forge.json", "go.mod", "cmd/server/main.go", "internal/extensions/customer/hooks.go",
+	} {
 		if _, err := os.Stat(filepath.Join(exportDir, want)); err != nil {
 			t.Errorf("export missing %s: %v", want, err)
 		}

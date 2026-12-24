@@ -81,11 +81,12 @@ type ApplicationSourceRequest struct {
 // The steps compose Forge's existing pieces over the coarse Gombit boundary
 // rather than reimplementing any of them (P4/D12): the toolchain scaffolds the
 // canonical base tree; Compile + Materialize lay down the generated code;
+// WriteStubs adds the extension stub of each resource with hooks;
 // CompositionRoot writes the Forge-owned main, and the scaffold's AutoMigrate
 // list gains the generated models (ApplyPlatformModels); README and forge.json
 // are added; the toolchain tidies modules and generates the migration; and
-// Collect returns the sanitized SourceFile set. The scratch directory is created and removed
-// here, so no caller manages a workspace.
+// Collect returns the sanitized SourceFile set. The scratch directory is created
+// and removed here, so no caller manages a workspace.
 func BuildApplicationSource(ctx context.Context, tc SourceToolchain, req ApplicationSourceRequest) ([]SourceFile, error) {
 	if req.Spec == nil {
 		return nil, fmt.Errorf("compiler: application source needs a spec")
@@ -125,6 +126,15 @@ func BuildApplicationSource(ctx context.Context, tc SourceToolchain, req Applica
 	}
 	if err := Materialize(dir, files); err != nil {
 		return nil, fmt.Errorf("compiler: materialize: %w", err)
+	}
+	// The generated wiring of a resource with hooks imports its extension
+	// package, so the tree needs the one-time stub to build.
+	stubs, err := StubFiles(specToBuild, req.Module)
+	if err != nil {
+		return nil, fmt.Errorf("compiler: hook stubs: %w", err)
+	}
+	if _, err := WriteStubs(dir, stubs); err != nil {
+		return nil, fmt.Errorf("compiler: hook stubs: %w", err)
 	}
 
 	// Forge-owned composition root, plus the export's README and provenance.

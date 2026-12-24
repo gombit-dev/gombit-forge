@@ -3,6 +3,9 @@ package compiler
 import (
 	"bytes"
 	"context"
+	"io/fs"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,6 +18,7 @@ import (
 // and Tidy/MakeMigrations record that the assembly drove them.
 type fakeSourceToolchain struct {
 	scaffolded, tidied, migrated bool
+	tidiedWith                   []string // extension files present at Tidy
 }
 
 func (f *fakeSourceToolchain) Scaffold(_ context.Context, req gombit.ScaffoldRequest) error {
@@ -34,9 +38,11 @@ func (f *fakeSourceToolchain) Scaffold(_ context.Context, req gombit.ScaffoldReq
 	return nil
 }
 
-func (f *fakeSourceToolchain) Tidy(_ context.Context, _ string) error {
+func (f *fakeSourceToolchain) Tidy(_ context.Context, dir string) error {
 	f.tidied = true
-	return nil
+	stubs, err := fs.Glob(os.DirFS(dir), "internal/extensions/*/*.go")
+	f.tidiedWith = stubs
+	return err
 }
 
 func (f *fakeSourceToolchain) MakeMigrations(_ context.Context, req gombit.MakeMigrationsRequest) error {
@@ -90,6 +96,38 @@ func TestBuildApplicationSource(t *testing.T) {
 	// is not shipped.
 	if _, ok := byPath[".env"]; ok {
 		t.Error("assembled source must not ship the scaffold's .env secret")
+	}
+}
+
+// TestBuildApplicationSourceWritesHookStubs: the generated wiring of a resource
+// with hooks imports its extension package, so without the stub the tree doesn't
+// build (#263).
+func TestBuildApplicationSourceWritesHookStubs(t *testing.T) {
+	const stub = "internal/extensions/customer/hooks.go"
+	s := hookedSpec(t)
+	fake := &fakeSourceToolchain{}
+	files, err := BuildApplicationSource(context.Background(), fake, ApplicationSourceRequest{
+		Spec: s, Module: "example.com/app", Provenance: NewProvenance("v0.1.7", "rev_1"),
+	})
+	if err != nil {
+		t.Fatalf("build application source: %v", err)
+	}
+	want, err := StubFiles(s, "example.com/app")
+	if err != nil {
+		t.Fatalf("StubFiles: %v", err)
+	}
+	var got []byte
+	for _, f := range files {
+		if f.Path == stub {
+			got = f.Content
+		}
+	}
+	if !bytes.Equal(got, want[0].Content) {
+		t.Errorf("%s = %q, want the generated stub", stub, got)
+	}
+	// go mod tidy is the first step that needs the package to exist.
+	if !slices.Contains(fake.tidiedWith, stub) {
+		t.Errorf("%s was not there when the modules were tidied", stub)
 	}
 }
 
