@@ -15,8 +15,10 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -27,6 +29,10 @@ import (
 // it a call GitHub never answers would hold the export worker, and every job
 // queued behind it, forever. A variable so tests can shorten it.
 var requestTimeout = time.Minute
+
+// ErrMaybeCreated is a CreateRepository that failed without GitHub saying whether
+// it created the repository. GitHub creates it before it answers, so it may exist.
+var ErrMaybeCreated = errors.New("githubexport: GitHub may have created the repository")
 
 // Config carries the OAuth app credentials and the API/OAuth base URLs. The base
 // URLs default to public GitHub when empty and are overridable for tests and for
@@ -131,7 +137,8 @@ func ExchangeCode(ctx context.Context, client *http.Client, cfg Config, code str
 // CreateRepository creates a repository for the authenticated user. GitHub
 // starts it with a commit holding a generated README (auto_init), because the
 // Git Data API that PushFiles uses answers 409 on a repository without commits.
-// PushFiles replaces that commit.
+// PushFiles replaces that commit. When GitHub may have created the repository
+// although the call failed, the error is ErrMaybeCreated.
 func CreateRepository(ctx context.Context, client *http.Client, cfg Config, token, name string, private bool) (Repo, error) {
 	payload := map[string]any{"name": name, "private": private, "auto_init": true}
 	req, err := jsonRequest(ctx, http.MethodPost, cfg.apiBase()+"/user/repos", token, payload)
@@ -140,7 +147,15 @@ func CreateRepository(ctx context.Context, client *http.Client, cfg Config, toke
 	}
 	var repo Repo
 	if err := do(client, req, http.StatusCreated, &repo); err != nil {
-		return Repo{}, err
+		var refused *statusError
+		var network *net.OpError
+		switch {
+		case errors.As(err, &refused) && refused.code >= 400 && refused.code < 500:
+			return Repo{}, err
+		case errors.As(err, &network) && network.Op == "dial": // never sent
+			return Repo{}, err
+		}
+		return Repo{}, fmt.Errorf("%w: %w", ErrMaybeCreated, err)
 	}
 	return repo, nil
 }
@@ -239,8 +254,16 @@ func jsonRequest(ctx context.Context, method, u, token string, payload any) (*ht
 	return req, nil
 }
 
+// statusError is an answer with another status than the expected one.
+type statusError struct {
+	code int
+	msg  string
+}
+
+func (e *statusError) Error() string { return e.msg }
+
 // do sends req, checks the status, and decodes the JSON body into out (nil to
-// discard). A non-expected status returns an error carrying GitHub's message. The
+// discard). A non-expected status is a *statusError carrying GitHub's message. The
 // whole exchange has requestTimeout to finish.
 func do(client *http.Client, req *http.Request, wantStatus int, out any) error {
 	if client == nil {
@@ -255,8 +278,8 @@ func do(client *http.Client, req *http.Request, wantStatus int, out any) error {
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != wantStatus {
-		return fmt.Errorf("githubexport: %s %s: unexpected status %d: %s",
-			req.Method, req.URL.Path, resp.StatusCode, strings.TrimSpace(string(data)))
+		return &statusError{resp.StatusCode, fmt.Sprintf("githubexport: %s %s: unexpected status %d: %s",
+			req.Method, req.URL.Path, resp.StatusCode, strings.TrimSpace(string(data)))}
 	}
 	if out == nil {
 		return nil

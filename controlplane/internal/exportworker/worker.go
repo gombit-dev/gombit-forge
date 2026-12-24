@@ -18,6 +18,7 @@ import (
 
 	"github.com/gombit-dev/gombit-forge/controlplane/internal/exportjob"
 	"github.com/gombit-dev/gombit-forge/controlplane/internal/ghexport"
+	"github.com/gombit-dev/gombit-forge/controlplane/internal/githubexport"
 	"github.com/gombit-dev/gombit-forge/controlplane/internal/joblease"
 	"github.com/gombit-dev/gombit-forge/internal/spec"
 )
@@ -54,6 +55,10 @@ const (
 	failExport       = "source assembly or push to GitHub failed"
 	// failLeftover follows failExport when the export left its repository behind.
 	failLeftover = "; the repository %s was already created on GitHub, so delete it or choose another name before exporting again"
+	// failMaybeCreated replaces failExport when GitHub's answer to creating the
+	// repository was lost.
+	failMaybeCreated = "GitHub did not confirm that it created the repository %s, but it may exist: " +
+		"check on GitHub, and delete it or choose another name before exporting again"
 )
 
 // Worker claims and processes export jobs.
@@ -119,6 +124,8 @@ func (w *Worker) process(ctx context.Context, job exportjob.ExportJob) {
 		var leftover *ghexport.LeftoverError
 		if errors.As(err, &leftover) {
 			stored += fmt.Sprintf(failLeftover, leftover.FullName)
+		} else if errors.Is(err, githubexport.ErrMaybeCreated) {
+			stored = fmt.Sprintf(failMaybeCreated, job.RepoName)
 		}
 		w.fail(ctx, job, stored, "export", err)
 		return

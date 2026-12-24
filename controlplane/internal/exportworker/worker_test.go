@@ -3,6 +3,7 @@ package exportworker_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/gombit-dev/gombit-forge/controlplane/internal/exportjob"
 	"github.com/gombit-dev/gombit-forge/controlplane/internal/exportworker"
 	"github.com/gombit-dev/gombit-forge/controlplane/internal/ghexport"
+	"github.com/gombit-dev/gombit-forge/controlplane/internal/githubexport"
 	"github.com/gombit-dev/gombit-forge/internal/spec"
 )
 
@@ -226,6 +228,25 @@ func TestProcessExportFailureNamesTheLeftoverRepository(t *testing.T) {
 	}
 	want := "source assembly or push to GitHub failed; the repository octo/my-app was already created on GitHub, " +
 		"so delete it or choose another name before exporting again"
+	if got := jobs.failed[job.ID]; got != want {
+		t.Errorf("stored failure = %q, want %q", got, want)
+	}
+}
+
+// TestProcessExportFailureSaysTheRepositoryMayExist: when GitHub's answer to
+// creating the repository was lost, the stored reason sends the user to check for
+// it, since it would block another export under that name.
+func TestProcessExportFailureSaysTheRepositoryMayExist(t *testing.T) {
+	job := sampleJob()
+	jobs := newFakeJobs(job)
+	exp := &fakeExporter{err: fmt.Errorf("ghexport: create repository: %w", githubexport.ErrMaybeCreated)}
+	w := exportworker.New(jobs, fakeRevs{sp: &spec.ProjectSpec{}}, exp, 0, nil)
+
+	if _, err := w.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce returned error for a job failure: %v", err)
+	}
+	want := "GitHub did not confirm that it created the repository " + job.RepoName + ", but it may exist: " +
+		"check on GitHub, and delete it or choose another name before exporting again"
 	if got := jobs.failed[job.ID]; got != want {
 		t.Errorf("stored failure = %q, want %q", got, want)
 	}

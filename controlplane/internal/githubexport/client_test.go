@@ -247,6 +247,46 @@ func TestDoSurfacesGitHubError(t *testing.T) {
 	}
 }
 
+// TestCreateRepositoryReportsAnUnclearOutcome: GitHub creates the repository
+// before it answers, so a request it may have acted on, with no usable answer, is
+// ErrMaybeCreated. A refusal, or a request that never reached GitHub, is not.
+func TestCreateRepositoryReportsAnUnclearOutcome(t *testing.T) {
+	defer func(d time.Duration) { requestTimeout = d }(requestTimeout)
+	requestTimeout = 50 * time.Millisecond
+
+	status := func(code int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(code)
+			_, _ = io.WriteString(w, body)
+		}
+	}
+	for name, tc := range map[string]struct {
+		answer  http.HandlerFunc // nil: nothing listens
+		unclear bool
+	}{
+		"no answer in time":   {func(_ http.ResponseWriter, r *http.Request) { _, _ = io.Copy(io.Discard, r.Body); <-r.Context().Done() }, true},
+		"connection dropped":  {func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, true},
+		"answer cut off":      {status(http.StatusCreated, `{"name":`), true},
+		"gateway error":       {status(http.StatusBadGateway, "bad gateway"), true},
+		"name already taken":  {status(http.StatusUnprocessableEntity, `{"message":"name already exists"}`), false},
+		"GitHub not reached":  {nil, false},
+		"repository created":  {status(http.StatusCreated, `{"name":"my-app"}`), false},
+		"credentials refused": {status(http.StatusUnauthorized, "{}"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.answer)
+			defer srv.Close()
+			if tc.answer == nil {
+				srv.Close()
+			}
+			_, err := CreateRepository(context.Background(), nil, Config{APIBaseURL: srv.URL}, "tok", "my-app", true)
+			if errors.Is(err, ErrMaybeCreated) != tc.unclear {
+				t.Errorf("err = %v; want ErrMaybeCreated = %v", err, tc.unclear)
+			}
+		})
+	}
+}
+
 // TestRequestsTimeOut: a GitHub that accepts a request and never finishes
 // answering fails the call, though neither the caller's context nor its client
 // has a deadline. The export worker's have none (#253).
