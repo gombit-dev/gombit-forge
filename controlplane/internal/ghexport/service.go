@@ -111,8 +111,8 @@ func (s *Service) ExportSpec(ctx context.Context, userID uint, repoName string, 
 		return Result{}, fmt.Errorf("ghexport: create repository: %w", err)
 	}
 
-	// From here the repo exists but is empty; on any failure roll it back so a
-	// retry with the same name isn't blocked by a leftover empty repo. Everything
+	// From here the repo exists without the export; on any failure roll it back
+	// so a retry with the same name isn't blocked by the leftover repo. Everything
 	// below uses the repo as GitHub created it, whose name can differ from
 	// repoName.
 	owner := repo.Owner.Login
@@ -141,7 +141,7 @@ func (s *Service) ExportSpec(ctx context.Context, userID uint, repoName string, 
 }
 
 // rollback best-effort deletes a repo created earlier in a now-failed export, so
-// the user isn't left with an empty repo that also blocks a same-name retry.
+// the user isn't left with a useless repo that also blocks a same-name retry.
 //
 // The cleanup must not inherit the cancellation that triggered it: a push that
 // died because ctx hit its deadline (a network timeout — the commonest way a

@@ -36,8 +36,7 @@ func TestPublisherPreservesExecutableBit(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]string{"sha": "commit"})
 	})
-	mux.HandleFunc("/repos/octo/app/git/refs", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusCreated)
+	mux.HandleFunc("PATCH /repos/octo/app/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{})
 	})
 	srv := httptest.NewServer(mux)

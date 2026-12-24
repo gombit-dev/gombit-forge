@@ -78,7 +78,7 @@ func TestCreateRepository(t *testing.T) {
 		}
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if body["name"] != "my app" || body["auto_init"] != false {
+		if body["name"] != "my app" || body["auto_init"] != true {
 			t.Errorf("create-repo body wrong: %v", body)
 		}
 		w.WriteHeader(http.StatusCreated)
@@ -141,15 +141,28 @@ func TestDeleteRepositoryError(t *testing.T) {
 	}
 }
 
-// TestPushFiles drives the whole Git Data API sequence against a fake GitHub and
-// asserts blobs → tree → commit → ref, with the tree referencing the pushed
-// files and the ref pointed at the created commit.
+// TestPushFiles creates a repository and drives the whole Git Data API sequence
+// against a fake GitHub. It asserts blobs → tree → commit → ref, with the tree
+// referencing the pushed files and the branch moved to the created commit.
+//
+// Like GitHub, the fake answers 409 to every Git Data call while the repository
+// has no commits, which it has only if it was created with auto_init (#251).
 func TestPushFiles(t *testing.T) {
+	hasCommits := false
 	var treeEntries []map[string]any
 	var refSHA string
 	blobContents := map[string]string{} // decoded content -> sha
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /user/repos", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AutoInit bool `json:"auto_init"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		hasCommits = body.AutoInit
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"name": "my-app", "owner": map[string]string{"login": "octo"}, "default_branch": "main"})
+	})
 	mux.HandleFunc("/repos/octo/my-app/git/blobs", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Content, Encoding string
@@ -166,10 +179,14 @@ func TestPushFiles(t *testing.T) {
 	})
 	mux.HandleFunc("/repos/octo/my-app/git/trees", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Tree []map[string]any
+			Tree     []map[string]any
+			BaseTree string `json:"base_tree"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		treeEntries = body.Tree
+		if body.BaseTree != "" {
+			t.Errorf("base_tree = %q, want none: it would keep GitHub's generated README", body.BaseTree)
+		}
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]string{"sha": "tree-sha"})
 	})
@@ -179,20 +196,32 @@ func TestPushFiles(t *testing.T) {
 		if body["tree"] != "tree-sha" {
 			t.Errorf("commit tree = %v, want tree-sha", body["tree"])
 		}
+		if parents, _ := body["parents"].([]any); len(parents) != 0 {
+			t.Errorf("commit parents = %v, want none: the export is the repository's only commit", parents)
+		}
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]string{"sha": "commit-sha"})
 	})
-	mux.HandleFunc("/repos/octo/my-app/git/refs", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("PATCH /repos/octo/my-app/git/refs/heads/main", func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if body["ref"] != "refs/heads/main" {
-			t.Errorf("ref = %v, want refs/heads/main", body["ref"])
+		// The commit doesn't descend from the branch's, so GitHub needs force.
+		if body["force"] != true {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = io.WriteString(w, `{"message":"Update is not a fast forward"}`)
+			return
 		}
 		refSHA, _ = body["sha"].(string)
-		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]string{})
 	})
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/git/") && !hasCommits {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = io.WriteString(w, `{"message":"Git Repository is empty."}`)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	defer srv.Close()
 
 	cfg := Config{APIBaseURL: srv.URL}
@@ -201,7 +230,11 @@ func TestPushFiles(t *testing.T) {
 		{Path: "cmd/server/main.go", Content: []byte("package main")},
 		{Path: "run.sh", Content: []byte("#!/bin/sh"), Executable: true},
 	}
-	if err := PushFiles(context.Background(), srv.Client(), cfg, "tok", "octo", "my-app", "main", files, "Initial export"); err != nil {
+	repo, err := CreateRepository(context.Background(), srv.Client(), cfg, "tok", "my-app", true)
+	if err != nil {
+		t.Fatalf("create repo: %v", err)
+	}
+	if err := PushFiles(context.Background(), srv.Client(), cfg, "tok", repo.Owner.Login, repo.Name, repo.DefaultBranch, files, "Initial export"); err != nil {
 		t.Fatalf("push: %v", err)
 	}
 
