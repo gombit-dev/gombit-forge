@@ -91,8 +91,12 @@ func (c *CLI) Scaffold(ctx context.Context, request ScaffoldRequest) error {
 	}
 
 	// `gombit new` creates <name>/ beneath its working directory, so the
-	// command runs in the parent and the destination's final element names
-	// the tree. request.Name stays the application name and need not match.
+	// command runs in the parent. It names the application after that directory
+	// and has no flag for another name, so the two must match: otherwise the
+	// app would silently get the directory's name.
+	if name != request.Name {
+		return fmt.Errorf("gombit: scaffold destination %q must be named after the application, %q", request.Dir, request.Name)
+	}
 	output, err := c.runner()(ctx, parent, c.binary(), scaffoldArgs(request, name)...)
 	if err != nil {
 		return fmt.Errorf("gombit: scaffold %s: %w: %s",

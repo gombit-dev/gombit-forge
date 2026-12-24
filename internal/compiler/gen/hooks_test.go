@@ -353,7 +353,7 @@ func TestGeneratedHooksCompileInGombitApp(t *testing.T) {
 		t.Fatalf("HookStubs: %v", err)
 	}
 
-	dir := filepath.Join(t.TempDir(), "sample")
+	dir := filepath.Join(t.TempDir(), g.Spec.Project.Slug)
 	req, err := gombit.ScaffoldRequestFor(specFromGraph(t, g), dir, sampleModule)
 	if err != nil {
 		t.Fatalf("scaffold request: %v", err)

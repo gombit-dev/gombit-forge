@@ -41,7 +41,7 @@ func newCLI(rec *recorder) *CLI {
 func validRequest(dir string) ScaffoldRequest {
 	return ScaffoldRequest{
 		Dir:      dir,
-		Name:     "acme-crm",
+		Name:     "acme",
 		Module:   "example.com/acme",
 		Database: DatabasePostgres,
 		Auth:     AuthCookie,
@@ -184,6 +184,19 @@ func TestScaffoldRejectsDegenerateDestination(t *testing.T) {
 	}
 }
 
+// TestScaffoldRejectsAnotherDirectoryName: gombit new names the application after
+// the directory, so a request that wants another name can't be met (#266).
+func TestScaffoldRejectsAnotherDirectoryName(t *testing.T) {
+	rec := &recorder{}
+	err := newCLI(rec).Scaffold(context.Background(), validRequest("/tmp/work/forge-export-1"))
+	if err == nil || !strings.Contains(err.Error(), "acme") {
+		t.Errorf("Scaffold = %v, want an error naming the application", err)
+	}
+	if len(rec.calls) != 0 {
+		t.Errorf("the toolchain ran: %v", rec.calls)
+	}
+}
+
 // TestScaffoldAgainstInstalledToolchain drives the real CLI end to end.
 //
 // The unit tests above prove the argv is what we intend; only this proves the
@@ -205,7 +218,7 @@ func TestScaffoldAgainstInstalledToolchain(t *testing.T) {
 		toolchaintest.Skipf(t, "installed toolchain is unsupported: %v", err)
 	}
 
-	dir := filepath.Join(t.TempDir(), "acme-crm")
+	dir := filepath.Join(t.TempDir(), "acme")
 	request := validRequest(dir)
 	request.Module = "example.com/acme"
 

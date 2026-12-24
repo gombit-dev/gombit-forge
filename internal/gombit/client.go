@@ -62,7 +62,8 @@ const (
 // shell, and resources are not part of it. Forge synthesizes resource code
 // itself under internal/forge_generated/** (ADR-004 D1).
 type ScaffoldRequest struct {
-	// Dir is the directory the application is written into.
+	// Dir is the directory the application is written into. Its last element
+	// must be Name.
 	Dir string
 	// Name is the application name.
 	Name string
