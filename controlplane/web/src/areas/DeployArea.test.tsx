@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DeployArea } from "./DeployArea";
@@ -89,6 +89,35 @@ describe("DeployArea", () => {
     expect(screen.queryByLabelText("Deployment status")).not.toBeInTheDocument();
     await screen.findByRole("option", { name: /production/ });
     expect(screen.getByRole("combobox", { name: "Target environment" })).toHaveValue("");
+  });
+
+  // #247: the history can answer after a build was started on the same project.
+  it.each([
+    ["was read before the build was added", []],
+    ["has an older copy of the build", [{ id: 6, project_id: PROJECT.id, status: "queued" }]],
+  ])("keeps a build started while the history loads when the history %s", async (_, stale) => {
+    const started = { id: 6, project_id: PROJECT.id, status: "failed" };
+    let answerHistory!: (r: Response) => void;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (init?.method === "POST" && url.endsWith("/deploy")) return jsonResponse(202, { data: started });
+      if (url.endsWith("/organizations")) return jsonResponse(200, { data: [ORG] });
+      if (url.endsWith(`/organizations/${ORG.id}/projects`)) return jsonResponse(200, { data: [PROJECT] });
+      if (url.endsWith(`/projects/${PROJECT.id}/build-jobs`)) return new Promise<Response>((resolve) => (answerHistory = resolve));
+      if (url.includes("/logs")) return jsonResponse(200, { data: [] });
+      if (url.endsWith("/build-jobs/6")) return jsonResponse(200, { data: started });
+      return jsonResponse(404, {});
+    }) as unknown as typeof fetch;
+
+    render(<DeployArea />);
+    await selectAcmeCRM();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Build current revision" }));
+    await screen.findByText("No logs."); // build 6 has settled, so nothing polls it again
+    await act(async () => answerHistory(jsonResponse(200, { data: [...stale, { id: 5, project_id: PROJECT.id, status: "succeeded" }] })));
+
+    const history = screen.getAllByRole("button", { name: /build #/ });
+    expect(history.map((b) => b.textContent)).toEqual(["failedbuild #6", "succeededbuild #5"]);
+    expect(screen.getByLabelText("Build #6")).toBeInTheDocument();
   });
 
   // #245: the log pane belongs to the selected build, so nothing of the previous

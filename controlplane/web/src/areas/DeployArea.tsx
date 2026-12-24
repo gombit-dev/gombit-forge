@@ -31,8 +31,10 @@ export function DeployArea() {
     listBuildJobs(projectID)
       .then((js) => {
         if (!active) return;
-        setJobs(js);
-        if (js.length > 0) setSelectedID(js[0].id);
+        // Builds already listed were started while this loaded. The answer may
+        // miss them or hold an older copy, so they win.
+        setJobs((prev) => [...prev, ...js.filter((j) => !prev.some((p) => p.id === j.id))].sort((a, b) => b.id - a.id));
+        setSelectedID((id) => id ?? js[0]?.id ?? null);
       })
       .catch((e) => active && setError(describeError(e)));
     return () => {
