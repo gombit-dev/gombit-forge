@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"fmt"
+	"sort"
 
 	"github.com/gombit-dev/gombit-forge/internal/compiler/gen"
 	"github.com/gombit-dev/gombit-forge/internal/compiler/graph"
@@ -35,6 +36,9 @@ func Fingerprint(s *spec.ProjectSpec) (string, error) {
 // (compatible new surface, §40) or breaking (needs candidate compatibility
 // validation before it can become current, §41).
 //
+// It sees only the specs, so a resource's first hook is always additive here.
+// ValidateCandidate and Evaluate also look at the project's extension code.
+//
 // A current spec whose only problems are legacy duplicate field references
 // (#279) or edge-apostrophe defaults that GORM trims is classified with those
 // repaired, so an edit that fixes them is not blocked by the spec it repairs.
@@ -53,6 +57,46 @@ func ClassifyEdit(current, candidate *spec.ProjectSpec) (gen.Transition, error) 
 		return gen.Transition{}, fmt.Errorf("compiler: candidate spec: %w", err)
 	}
 	return gen.ClassifyTransition(currentABI, candidateABI)
+}
+
+// classifyInWorkspace is ClassifyEdit against a project on disk. The two specs
+// can't tell whether a resource's first hook is safe: hooks the user wrote
+// before they were removed from the spec are still in the extension package, and
+// wiring them to the new contract may not compile. The transition is additive
+// only when no such code exists (ADR-001 §40).
+//
+// It fails when a first hook needs that answer and workspace is empty.
+func classifyInWorkspace(current, candidate *spec.ProjectSpec, workspace string) (gen.Transition, error) {
+	transition, err := ClassifyEdit(current, candidate)
+	if err != nil || transition.Class != gen.ClassAdditive {
+		return transition, err
+	}
+	hooked := map[spec.ID]bool{}
+	for _, resource := range current.Resources {
+		hooked[resource.ID] = len(resource.Hooks) > 0
+	}
+	var breaking []string
+	for _, resource := range candidate.Resources {
+		if len(resource.Hooks) == 0 || hooked[resource.ID] {
+			continue
+		}
+		if workspace == "" {
+			return gen.Transition{}, fmt.Errorf("compiler: classifying the first hook of resource %s needs a workspace directory", resource.ID)
+		}
+		dir := gen.ExtensionPackageDirForCodeName(resource.CodeName)
+		exists, err := hasHooks(workspace, dir)
+		if err != nil {
+			return gen.Transition{}, err
+		}
+		if exists {
+			breaking = append(breaking, fmt.Sprintf("resource %s: hook contract introduced over the existing code in %s", resource.ID, dir))
+		}
+	}
+	if len(breaking) > 0 {
+		sort.Strings(breaking)
+		transition.Class, transition.Reasons = gen.ClassBreaking, breaking
+	}
+	return transition, nil
 }
 
 func withoutLegacySpecIssues(current *spec.ProjectSpec) (*spec.ProjectSpec, error) {

@@ -52,9 +52,9 @@ type SpecHealth struct {
 
 // ABIHealth is the extension-compatibility facet: does the candidate's generated
 // extension contract remain compatible with the accepted ABI (ADR-001 §36)? It
-// is Unknown when there is no candidate edit's spec to classify or the spec is
-// invalid, OK for a neutral or additive transition, and Failed for a breaking
-// one.
+// is Unknown when there is no candidate edit's spec to classify, the spec is
+// invalid, or a first hook can't be classified for want of a workspace; OK for a
+// neutral or additive transition; and Failed for a breaking one.
 type ABIHealth struct {
 	Status  FacetStatus
 	Class   gen.Class
@@ -86,7 +86,8 @@ type Health struct {
 
 // HealthRequest describes what to assess. Current is the accepted revision's
 // spec; Candidate is the proposed edit (nil to assess Current alone). Workspace
-// is the current project on disk, typechecked for build health; Module is only
+// is the current project on disk, typechecked for build health and searched for
+// the extension code a first hook would be wired to; Module is only
 // needed by callers that also drive candidate validation and is unused here.
 type HealthRequest struct {
 	Current   *spec.ProjectSpec
@@ -155,10 +156,11 @@ func evaluateABI(req HealthRequest, specStatus FacetStatus) ABIHealth {
 	if specStatus == StatusFailed {
 		return ABIHealth{Status: StatusUnknown}
 	}
-	transition, err := ClassifyEdit(req.Current, req.Candidate)
+	transition, err := classifyInWorkspace(req.Current, req.Candidate, req.Workspace)
 	if err != nil {
-		// Classification builds both graphs; a failure here (e.g. an invalid
-		// current spec) leaves compatibility genuinely undetermined.
+		// Classification builds both graphs and looks for existing code behind a
+		// first hook; a failure here (e.g. an invalid current spec, or no
+		// workspace to look in) leaves compatibility genuinely undetermined.
 		return ABIHealth{Status: StatusUnknown}
 	}
 	return ABIHealth{

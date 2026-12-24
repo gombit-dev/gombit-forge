@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -131,8 +132,9 @@ type CandidateRequest struct {
 	// with the current generated tree and the user's extensions. It is only
 	// read — validation happens in a throwaway copy so the accepted revision's
 	// project is never touched (§42, "the current accepted revision remains
-	// unchanged"). It is required only for a breaking transition that reaches the
-	// typecheck.
+	// unchanged"). It is required for a breaking transition that reaches the
+	// typecheck, and for a resource's first hook, whose class depends on the
+	// extension code already there.
 	Workspace string
 	// Module is the generated application's Go module path.
 	Module string
@@ -164,12 +166,12 @@ func ValidateCandidate(ctx context.Context, req CandidateRequest, tc Toolchain) 
 		return Validation{}, fmt.Errorf("compiler: ValidateCandidate needs both current and candidate specs")
 	}
 
-	transition, err := ClassifyEdit(req.Current, req.Candidate)
+	transition, err := classifyInWorkspace(req.Current, req.Candidate, req.Workspace)
 	if err != nil {
 		return Validation{}, err
 	}
 
-	// Neutral and additive transitions are compatible by the ABI diff alone; the
+	// Neutral and additive transitions are compatible without a compile; the
 	// toolchain is never consulted, which is exactly what keeps an unrelated
 	// presentation edit available while user code is broken (§43).
 	if transition.Class != gen.ClassBreaking {
@@ -187,10 +189,11 @@ func ValidateCandidate(ctx context.Context, req CandidateRequest, tc Toolchain) 
 		}, nil
 	}
 
-	// Module and Workspace are consumed only here, on the typecheck path — the
-	// neutral/additive fast path never compiles, so it must not be coupled to a
-	// value it never reads (that would gate the §43 "commits while user code is
-	// broken" edit on a module path it doesn't need).
+	// Both are required only here, on the typecheck path (classifyInWorkspace asks
+	// for the workspace itself when it needs one) — the neutral/additive fast path
+	// never compiles, so it must not be coupled to a value it never reads (that
+	// would gate the §43 "commits while user code is broken" edit on a module path
+	// it doesn't need).
 	if req.Workspace == "" {
 		return Validation{}, fmt.Errorf("compiler: ValidateCandidate needs a workspace directory to typecheck a breaking transition")
 	}
@@ -216,7 +219,8 @@ func ValidateCandidate(ctx context.Context, req CandidateRequest, tc Toolchain) 
 
 // prepareCandidateWorkspace assembles the temporary workspace of §42: a copy of
 // the existing project (its Gombit skeleton, go.mod and user extensions) with
-// the candidate's generated contracts materialized over the generated roots. It
+// the candidate's generated contracts materialized over the generated roots, and
+// the one-time stub (§35) of each hooked resource that has no Hooks yet. It
 // returns the workspace directory and a cleanup func the caller must invoke.
 //
 // The copy is what makes validation side-effect-free: Materialize wipes and
@@ -243,7 +247,32 @@ func prepareCandidateWorkspace(workspace string, candidate *spec.ProjectSpec, mo
 		cleanup()
 		return "", nil, fmt.Errorf("compiler: materializing candidate: %w", err)
 	}
+	if err := writeMissingStubs(dest, candidate, module); err != nil {
+		cleanup()
+		return "", nil, err
+	}
 	return dest, cleanup, nil
+}
+
+// writeMissingStubs adds the stubs of a candidate's hooks to the project at dir,
+// leaving out a package that already has a Hooks: a second one wouldn't compile.
+func writeMissingStubs(dir string, candidate *spec.ProjectSpec, module string) error {
+	stubs, err := StubFiles(candidate, module)
+	if err != nil {
+		return err
+	}
+	var missing []gen.File
+	for _, stub := range stubs {
+		exists, err := hasHooks(dir, path.Dir(stub.Path))
+		if err != nil {
+			return err
+		}
+		if !exists {
+			missing = append(missing, stub)
+		}
+	}
+	_, err = WriteStubs(dir, missing)
+	return err
 }
 
 // copyTree recursively copies the directory src into dst, preserving file modes.

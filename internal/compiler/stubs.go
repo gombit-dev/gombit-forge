@@ -2,6 +2,9 @@ package compiler
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path"
 	"path/filepath"
@@ -68,6 +71,47 @@ func WriteStubs(dir string, stubs []gen.File) (created []string, err error) {
 		created = append(created, f.Path)
 	}
 	return created, nil
+}
+
+// hasHooks reports whether the extension package pkgDir (slash-separated,
+// relative to the project at dir) already has code a hook contract would be
+// wired to: a Hooks type in any of its files. hooks.go counts whatever it holds,
+// because WriteStubs won't replace it, and so does a file that doesn't parse,
+// because what it declares is unknown.
+func hasHooks(dir, pkgDir string) (bool, error) {
+	root := filepath.Join(dir, filepath.FromSlash(pkgDir))
+	entries, err := os.ReadDir(root)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("compiler: %s: %w", pkgDir, err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		if name == "hooks.go" {
+			return true, nil
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root, name), nil, parser.SkipObjectResolution)
+		if err != nil {
+			return true, nil
+		}
+		for _, decl := range file.Decls {
+			types, ok := decl.(*ast.GenDecl)
+			if !ok || types.Tok != token.TYPE {
+				continue
+			}
+			for _, typ := range types.Specs {
+				if typ.(*ast.TypeSpec).Name.Name == "Hooks" {
+					return true, nil
+				}
+			}
+		}
+	}
+	return false, nil
 }
 
 // checkExtensionPath rejects a path that is not a clean, relative, slash path

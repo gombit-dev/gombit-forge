@@ -241,8 +241,10 @@ func diffResourceHooks(id string, cur, cand ResourceABI, breaking, additive *[]s
 		// A new event. Adding it to a resource that already exposes a hook
 		// contract adds a required method to an interface the user's Hooks type
 		// already implements (§40's caveat), so it is breaking; the first hook on
-		// a resource introduces a brand-new contract with no prior implementation,
-		// so it is additive (§51 scenario C).
+		// a resource introduces a brand-new contract, so it is additive (§51
+		// scenario C). Code left from hooks removed earlier may still sit in the
+		// extension package, which the specs can't show: a caller with the project
+		// on disk checks for it (compiler.ValidateCandidate).
 		if len(cur.Hooks) > 0 {
 			*breaking = append(*breaking, fmt.Sprintf("resource %s: hook %s added to an already-hooked contract", id, event))
 		} else {

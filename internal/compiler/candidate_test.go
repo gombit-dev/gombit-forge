@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gombit-dev/gombit-forge/internal/compiler/gen"
@@ -302,6 +303,23 @@ func TestValidateBreakingInGombitApp(t *testing.T) {
 	}
 	if got.Outcome != OutcomeAccepted {
 		t.Fatalf("rename without user extensions: got %s (%s)", got.Outcome, got.Detail)
+	}
+
+	// The user's code from an earlier hook doesn't implement the new one (#264).
+	writeAppFile(t, ws, customerExtension+"hooks.go", []byte(staleHooks))
+	for event, want := range map[spec.HookEvent]Outcome{
+		spec.HookAfterCreate:  OutcomeRejected,
+		spec.HookBeforeCreate: OutcomeAccepted,
+	} {
+		got, err := ValidateCandidate(ctx, CandidateRequest{
+			Workspace: ws, Module: testModule, Current: base, Candidate: withHook(t, base, 0, event),
+		}, tc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Outcome != want || want == OutcomeRejected && !strings.Contains(got.Detail, "missing method AfterCreate") {
+			t.Errorf("%s over a BeforeCreate implementation: got %s (%s), want %s", event, got.Outcome, got.Detail, want)
+		}
 	}
 }
 
