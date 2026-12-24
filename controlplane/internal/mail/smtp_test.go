@@ -15,6 +15,11 @@ import (
 	"github.com/gombit-dev/gombit/auth"
 )
 
+const (
+	hangUp = "hang up" // close the connection
+	silent = "silent"  // don't answer
+)
+
 // received is one transaction a fakeServer accepted.
 type received struct {
 	from, to string
@@ -24,8 +29,16 @@ type received struct {
 
 // fakeServer is a minimal SMTP server on loopback: enough of RFC 5321 for
 // net/smtp (EHLO with AUTH, MAIL, RCPT, DATA, QUIT), recording what it got.
-func fakeServer(t *testing.T, rejectRcpt bool) (addr string, got <-chan received) {
+// replies replaces its answer to RCPT, to the message (DATA) or to QUIT; the last
+// can also be hangUp or silent.
+func fakeServer(t *testing.T, replies map[string]string) (addr string, got <-chan received) {
 	t.Helper()
+	reply := func(verb, usual string) string {
+		if r, ok := replies[verb]; ok {
+			return r
+		}
+		return usual
+	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -59,11 +72,7 @@ func fakeServer(t *testing.T, rejectRcpt bool) (addr string, got <-chan received
 				_ = tp.PrintfLine("250 ok")
 			case "RCPT":
 				r.to = line
-				if rejectRcpt {
-					_ = tp.PrintfLine("550 no such user")
-					continue
-				}
-				_ = tp.PrintfLine("250 ok")
+				_ = tp.PrintfLine("%s", reply("RCPT", "250 ok"))
 			case "DATA":
 				_ = tp.PrintfLine("354 go ahead")
 				data, err := io.ReadAll(tp.DotReader())
@@ -71,10 +80,16 @@ func fakeServer(t *testing.T, rejectRcpt bool) (addr string, got <-chan received
 					return
 				}
 				r.data = string(data)
-				_ = tp.PrintfLine("250 queued")
+				_ = tp.PrintfLine("%s", reply("DATA", "250 queued"))
 			case "QUIT":
-				_ = tp.PrintfLine("221 bye")
 				ch <- r
+				switch answer := reply("QUIT", "221 bye"); answer {
+				case silent:
+					_, _ = tp.ReadLine() // until the client gives up
+				case hangUp:
+				default:
+					_ = tp.PrintfLine("%s", answer)
+				}
 				return
 			default:
 				_ = tp.PrintfLine("250 ok")
@@ -95,7 +110,7 @@ func resetMessage() auth.Message {
 }
 
 func TestSMTPSendsTheMessage(t *testing.T) {
-	addr, got := fakeServer(t, false)
+	addr, got := fakeServer(t, nil)
 	m := &SMTP{Addr: addr, From: "Forge <no-reply@forge.example>", Username: "forge", Password: "s3cret"}
 	if err := m.Validate(); err != nil {
 		t.Fatal(err)
@@ -136,10 +151,41 @@ func TestSMTPSendsTheMessage(t *testing.T) {
 
 // A refused recipient is the message not going out: Send reports it.
 func TestSMTPReportsARefusal(t *testing.T) {
-	addr, _ := fakeServer(t, true)
+	addr, _ := fakeServer(t, map[string]string{"RCPT": "550 no such user"})
 	err := (&SMTP{Addr: addr, From: "no-reply@forge.example"}).Send(context.Background(), resetMessage())
 	if err == nil || !strings.Contains(err.Error(), "550") {
 		t.Fatalf("Send = %v, want the server's 550", err)
+	}
+}
+
+// TestSMTPAcceptedMessageIsSent: once the server accepted the message it is out,
+// however the goodbye goes. An error would make Gombit delete the token the
+// message carries, and a long wait would keep its link from working (#259).
+func TestSMTPAcceptedMessageIsSent(t *testing.T) {
+	for name, quit := range map[string]string{"refused": "421 closing", "connection dropped": hangUp, "never answered": silent} {
+		t.Run(name, func(t *testing.T) {
+			addr, got := fakeServer(t, map[string]string{"QUIT": quit})
+			start := time.Now()
+			if err := (&SMTP{Addr: addr, From: "no-reply@forge.example", Timeout: 8 * time.Second}).Send(context.Background(), resetMessage()); err != nil {
+				t.Errorf("Send = %v, want nil", err)
+			}
+			if took := time.Since(start); took > 5*time.Second {
+				t.Errorf("Send took %s after the server accepted the message", took)
+			}
+			if r := <-got; r.data == "" {
+				t.Error("the server got no message")
+			}
+		})
+	}
+}
+
+// TestSMTPReportsARefusedMessage: a server that refuses the message itself, after
+// reading it, is still a failure.
+func TestSMTPReportsARefusedMessage(t *testing.T) {
+	addr, _ := fakeServer(t, map[string]string{"DATA": "554 spam"})
+	err := (&SMTP{Addr: addr, From: "no-reply@forge.example"}).Send(context.Background(), resetMessage())
+	if err == nil || !strings.Contains(err.Error(), "spam") {
+		t.Errorf("Send = %v, want the refusal", err)
 	}
 }
 

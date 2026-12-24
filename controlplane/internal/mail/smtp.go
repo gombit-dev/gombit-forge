@@ -96,9 +96,18 @@ func (m *SMTP) Send(ctx context.Context, msg auth.Message) error {
 	if err := m.transact(c, host, from.Address, to.Address, body); err != nil {
 		return fmt.Errorf("mail: %w", ctxErr(ctx, err))
 	}
+	// The server has the message, so nothing after this makes it a failure: on an
+	// error Gombit deletes the token the message carries. QUIT is a courtesy, and
+	// gets little time, since the token starts working when Send returns.
+	_ = conn.SetDeadline(time.Now().Add(quitTimeout))
+	_ = c.Quit()
 	return nil
 }
 
+// quitTimeout bounds the goodbye after the server accepted a message.
+const quitTimeout = time.Second
+
+// transact hands the message to the server; nil means the server accepted it.
 func (m *SMTP) transact(c *smtp.Client, host, from, to string, body []byte) error {
 	if ok, _ := c.Extension("STARTTLS"); ok {
 		if err := c.StartTLS(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}); err != nil {
@@ -129,7 +138,7 @@ func (m *SMTP) transact(c *smtp.Client, host, from, to string, body []byte) erro
 	if err := w.Close(); err != nil {
 		return fmt.Errorf("data: %w", err)
 	}
-	return c.Quit()
+	return nil
 }
 
 // ctxErr adds the context's error when the connection failed because the
