@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DeployArea } from "./DeployArea";
@@ -158,5 +158,60 @@ describe("DeployArea", () => {
     await selectAcmeCRM();
 
     expect(await screen.findByText(/no builds yet/i)).toBeInTheDocument();
+  });
+
+  // #246: a build request can outlive the project it was made on.
+  describe("when the project is switched while a build is being requested", () => {
+    const BETA = { id: 4, organization_id: 7, name: "Beta", slug: "beta" };
+
+    // requestAndSwitch requests a build of Acme CRM and switches to Beta before
+    // the answer. The returned function delivers the answer.
+    async function requestAndSwitch() {
+      let answer!: (r: Response) => void;
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (init?.method === "POST" && url.endsWith(`/projects/${PROJECT.id}/deploy`)) {
+          return new Promise<Response>((resolve) => (answer = resolve));
+        }
+        if (url.endsWith("/organizations")) return jsonResponse(200, { data: [ORG] });
+        if (url.endsWith(`/organizations/${ORG.id}/projects`)) return jsonResponse(200, { data: [PROJECT, BETA] });
+        if (url.endsWith("/build-jobs")) return jsonResponse(200, { data: [] });
+        if (url.includes("/logs")) return jsonResponse(200, { data: [] });
+        if (url.endsWith("/build-jobs/11")) return jsonResponse(200, { data: JOB });
+        return jsonResponse(404, {});
+      }) as unknown as typeof fetch;
+
+      render(<DeployArea />);
+      await selectAcmeCRM();
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: "Build current revision" }));
+      await user.selectOptions(screen.getByRole("combobox", { name: "Project" }), String(BETA.id));
+      return {
+        user,
+        respond: (status: number, body: unknown) => act(async () => answer(jsonResponse(status, body))),
+      };
+    }
+    const JOB = { id: 11, project_id: PROJECT.id, status: "failed" };
+
+    it("keeps the build out of the other project's history", async () => {
+      const { respond } = await requestAndSwitch();
+      await respond(202, { data: JOB });
+      expect(screen.getByRole("list", { name: "Build history" })).toHaveTextContent(/no builds yet/i);
+      expect(screen.queryByLabelText("Build #11")).not.toBeInTheDocument();
+    });
+
+    it("shows the build if its project is selected again by then", async () => {
+      const { user, respond } = await requestAndSwitch();
+      await user.selectOptions(screen.getByRole("combobox", { name: "Project" }), String(PROJECT.id));
+      await respond(202, { data: JOB });
+      expect(await screen.findByLabelText("Build #11")).toBeInTheDocument();
+    });
+
+    it("doesn't block the other project's build or show it the failure", async () => {
+      const { respond } = await requestAndSwitch();
+      expect(screen.getByRole("button", { name: "Build current revision" })).toBeEnabled();
+      await respond(500, { error: { code: "internal", message: "could not enqueue the deploy" } });
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
   });
 });

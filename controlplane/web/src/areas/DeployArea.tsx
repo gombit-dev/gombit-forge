@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { describeError } from "../api/client";
 import { getBuildJob, getBuildJobLogs, isBuildTerminal, listBuildJobs, type BuildJob, type BuildLog } from "../api/deploy";
 import { BuildTrigger } from "./BuildTrigger";
@@ -86,8 +86,13 @@ export function DeployArea() {
   const selected = jobs.find((j) => j.id === selectedID) ?? null;
 
   // A newly-triggered build (manual or auto-rebuild) goes to the top of the
-  // history and is selected, so its logs tail immediately.
+  // history and is selected, so its logs tail immediately. The request can outlive
+  // the selection it was made on, so a build of a project no longer shown is left
+  // for that project's own history.
+  const shownProject = useRef(projectID);
+  shownProject.current = projectID;
   const handleBuildStarted = useCallback((job: BuildJob) => {
+    if (job.project_id !== shownProject.current) return;
     setJobs((prev) => [job, ...prev.filter((j) => j.id !== job.id)]);
     setSelectedID(job.id);
   }, []);
@@ -105,7 +110,9 @@ export function DeployArea() {
 
       {projectID != null && (
         <div className="deploy-area">
-          <BuildTrigger projectID={projectID} onBuildStarted={handleBuildStarted} />
+          {/* Keyed: a pending or failed request, and the auto-rebuild opt-in, belong
+              to the project they were made on. */}
+          <BuildTrigger key={projectID} projectID={projectID} onBuildStarted={handleBuildStarted} />
           <ul className="build-jobs" aria-label="Build history">
             {jobs.length === 0 ? (
               <li className="muted">No builds yet. Deploy this project to build it on Gombit Cloud.</li>
