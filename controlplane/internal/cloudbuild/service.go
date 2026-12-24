@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/gombit-dev/gombit-forge/controlplane/internal/audit"
 	"github.com/gombit-dev/gombit-forge/controlplane/internal/joblease"
 )
 
@@ -48,12 +50,14 @@ func NewService(db *gorm.DB, opts ...Option) *Service {
 
 func (s *Service) leaseEnd() time.Time { return s.now().UTC().Add(s.lease) }
 
-// Enqueue creates a queued job that freezes revisionID for projectID, initiated
-// by userID, targeting the Cloud project cloudProjectID. The caller (the HTTP
-// handler) resolves and authorizes the project and its head revision first, so
-// the job is pinned to what the caller saw, not to whatever head becomes when a
-// worker runs it. A blank cloudProjectID is ErrNoCloudProject.
-func (s *Service) Enqueue(ctx context.Context, projectID, revisionID, userID uint, cloudProjectID string) (BuildJob, error) {
+// Enqueue creates a queued job that freezes revisionID for projectID (of the
+// organization orgID), initiated by userID, targeting the Cloud project
+// cloudProjectID, and records deploy.triggered in the same transaction. The
+// caller (the HTTP handler) resolves and authorizes the project and its head
+// revision first, so the job is pinned to what the caller saw, not to whatever
+// head becomes when a worker runs it. A blank cloudProjectID is
+// ErrNoCloudProject.
+func (s *Service) Enqueue(ctx context.Context, orgID, projectID, revisionID, userID uint, cloudProjectID string) (BuildJob, error) {
 	if strings.TrimSpace(cloudProjectID) == "" {
 		return BuildJob{}, ErrNoCloudProject
 	}
@@ -64,10 +68,38 @@ func (s *Service) Enqueue(ctx context.Context, projectID, revisionID, userID uin
 		CloudProjectID: cloudProjectID,
 		Status:         StatusQueued,
 	}
-	if err := s.db.WithContext(ctx).Create(&job).Error; err != nil {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&job).Error; err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.Event{
+			OrganizationID: &orgID,
+			ActorUserID:    &userID,
+			Action:         audit.ActionDeployTriggered,
+			TargetType:     "build_job",
+			TargetID:       strconv.FormatUint(uint64(job.ID), 10),
+		})
+	})
+	if err != nil {
 		return BuildJob{}, err
 	}
 	return job, nil
+}
+
+// recordTrigger records that userID triggered action on a target Cloud acts on.
+// Call it right before the Cloud request, and don't make the request if it
+// fails. Cloud's side can't join a database transaction, so recording afterwards
+// could leave something deployed with no trail. The event is the trigger, so it
+// stands even when Cloud then refuses; the outcome is in Cloud's own audit trail
+// (ADR-005).
+func (s *Service) recordTrigger(ctx context.Context, action audit.Action, orgID, userID uint, targetType, targetID string) error {
+	return audit.Record(ctx, s.db, audit.Event{
+		OrganizationID: &orgID,
+		ActorUserID:    &userID,
+		Action:         action,
+		TargetType:     targetType,
+		TargetID:       targetID,
+	})
 }
 
 // Get returns the job by id, or ok=false if there is none.

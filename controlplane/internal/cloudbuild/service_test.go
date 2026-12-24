@@ -20,11 +20,11 @@ func TestServiceLifecycle(t *testing.T) {
 	ctx := context.Background()
 
 	// A project with no Cloud link can't enqueue.
-	if _, err := svc.Enqueue(ctx, 1, 10, 100, ""); !errors.Is(err, cloudbuild.ErrNoCloudProject) {
+	if _, err := svc.Enqueue(ctx, 7, 1, 10, 100, ""); !errors.Is(err, cloudbuild.ErrNoCloudProject) {
 		t.Fatalf("enqueue without a cloud project = %v, want ErrNoCloudProject", err)
 	}
 
-	job, err := svc.Enqueue(ctx, 1, 10, 100, "prj_cloud")
+	job, err := svc.Enqueue(ctx, 7, 1, 10, 100, "prj_cloud")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestServiceLifecycle(t *testing.T) {
 	}
 
 	// A second job for the same project; listed newest-first.
-	job2, err := svc.Enqueue(ctx, 1, 11, 100, "prj_cloud")
+	job2, err := svc.Enqueue(ctx, 7, 1, 11, 100, "prj_cloud")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,8 +96,8 @@ func TestLeaseExpiresAbandonedBuildJobs(t *testing.T) {
 	svc := cloudbuild.NewService(db, cloudbuild.WithLease(2*time.Minute), cloudbuild.WithClock(func() time.Time { return now }))
 	ctx := context.Background()
 
-	abandoned, _ := svc.Enqueue(ctx, 1, 10, 100, "prj_cloud")
-	live, _ := svc.Enqueue(ctx, 1, 11, 100, "prj_cloud")
+	abandoned, _ := svc.Enqueue(ctx, 7, 1, 10, 100, "prj_cloud")
+	live, _ := svc.Enqueue(ctx, 7, 1, 11, 100, "prj_cloud")
 	if _, _, err := svc.Claim(ctx); err != nil {
 		t.Fatal(err)
 	}

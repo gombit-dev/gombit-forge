@@ -208,7 +208,7 @@ func TestGetBuildJobIsProjectScoped(t *testing.T) {
 	viewer := fx.seedUser(t, "viewer@example.test")
 
 	// A job initiated by a different user (id 999).
-	job, err := fx.jobs.Enqueue(context.Background(), 1, 42, 999, "prj_cloud")
+	job, err := fx.jobs.Enqueue(context.Background(), 7, 1, 42, 999, "prj_cloud")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func TestBuildJobLogsRelayedFromCloud(t *testing.T) {
 	user := fx.seedUser(t, "viewer@example.test")
 	ctx := context.Background()
 
-	job, err := fx.jobs.Enqueue(ctx, 1, 42, user, "prj_cloud")
+	job, err := fx.jobs.Enqueue(ctx, 7, 1, 42, user, "prj_cloud")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestBuildJobLogsEmptyBeforeCloudBuild(t *testing.T) {
 	user := fx.seedUser(t, "viewer@example.test")
 
 	// A freshly queued job has no Cloud build yet.
-	job, err := fx.jobs.Enqueue(context.Background(), 1, 42, user, "prj_cloud")
+	job, err := fx.jobs.Enqueue(context.Background(), 7, 1, 42, user, "prj_cloud")
 	if err != nil {
 		t.Fatal(err)
 	}

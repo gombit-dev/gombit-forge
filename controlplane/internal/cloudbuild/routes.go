@@ -12,6 +12,7 @@ import (
 	"github.com/gombit-dev/gombit/contract"
 	"github.com/gombit-dev/gombit/framework"
 
+	"github.com/gombit-dev/gombit-forge/controlplane/internal/audit"
 	"github.com/gombit-dev/gombit-forge/controlplane/internal/cloudclient"
 	"github.com/gombit-dev/gombit-forge/controlplane/internal/org"
 	"github.com/gombit-dev/gombit-forge/controlplane/internal/project"
@@ -243,7 +244,7 @@ func (h *handler) deploy(ctx context.Context, in *deployInput) (*deployOutput, e
 	if p.CloudProjectID != nil {
 		cloudProjectID = *p.CloudProjectID
 	}
-	job, err := h.jobs.Enqueue(ctx, p.ID, head.ID, user.ID, cloudProjectID)
+	job, err := h.jobs.Enqueue(ctx, p.OrganizationID, p.ID, head.ID, user.ID, cloudProjectID)
 	if err != nil {
 		// A project not linked to Cloud is a precondition failure (422), not a
 		// storage fault (500).
@@ -465,7 +466,7 @@ type createPreviewEnvironmentOutput struct {
 
 func (h *handler) createPreviewEnvironment(ctx context.Context, in *createPreviewEnvironmentInput) (*createPreviewEnvironmentOutput, error) {
 	// Creating a preview is a write (it provisions a Cloud environment); gate on edit.
-	p, _, err := h.loadAuthorized(ctx, in.ProjectID, org.CapProjectEdit)
+	p, user, err := h.loadAuthorized(ctx, in.ProjectID, org.CapProjectEdit)
 	if err != nil {
 		return nil, err
 	}
@@ -491,6 +492,11 @@ func (h *handler) createPreviewEnvironment(ctx context.Context, in *createPrevie
 	ttl := in.Body.TTLSeconds
 	if ttl <= 0 {
 		ttl = defaultPreviewTTLSeconds
+	}
+	// The target is the previewed revision: the environment has no id yet.
+	if err := h.jobs.recordTrigger(ctx, audit.ActionPreviewTriggered, p.OrganizationID, user.ID,
+		"revision", strconv.FormatUint(uint64(head.ID), 10)); err != nil {
+		return nil, contract.WithContext(ctx, contract.Internal("could not record the preview in the audit log"))
 	}
 	// Provenance: mark the preview as Forge-created and pin the revision it previews.
 	env, err := h.cloud.CreatePreviewEnvironment(ctx, cloudProjectID, name, ttl, "forge", fmt.Sprintf("r%d", head.ID))
@@ -552,8 +558,12 @@ func (h *handler) createDeployment(ctx context.Context, in *createDeploymentInpu
 			"build_id": {"provide the Cloud build id to deploy"},
 		}))
 	}
-	if _, err := h.authorizedEnv(ctx, in.ProjectID, in.EnvID, org.CapProjectEdit); err != nil {
+	p, user, err := h.authorizedEnv(ctx, in.ProjectID, in.EnvID, org.CapProjectEdit)
+	if err != nil {
 		return nil, err
+	}
+	if err := h.jobs.recordTrigger(ctx, audit.ActionDeployTriggered, p.OrganizationID, user.ID, "environment", in.EnvID); err != nil {
+		return nil, contract.WithContext(ctx, contract.Internal("could not record the deploy in the audit log"))
 	}
 	d, err := h.cloud.CreateDeployment(ctx, in.EnvID, in.Body.BuildID)
 	if err != nil {
@@ -574,7 +584,7 @@ type getDeploymentOutput struct {
 
 func (h *handler) getDeployment(ctx context.Context, in *getDeploymentInput) (*getDeploymentOutput, error) {
 	// Reading deployment status is a project read; gate on view.
-	if _, err := h.authorizedEnv(ctx, in.ProjectID, in.EnvID, org.CapProjectView); err != nil {
+	if _, _, err := h.authorizedEnv(ctx, in.ProjectID, in.EnvID, org.CapProjectView); err != nil {
 		return nil, err
 	}
 	d, err := h.cloud.GetDeployment(ctx, in.EnvID, in.DeploymentID)
@@ -609,7 +619,7 @@ type deploymentLogsOutput struct {
 
 func (h *handler) deploymentLogs(ctx context.Context, in *deploymentLogsInput) (*deploymentLogsOutput, error) {
 	// Reading application logs is a project read; gate on view.
-	if _, err := h.authorizedEnv(ctx, in.ProjectID, in.EnvID, org.CapProjectView); err != nil {
+	if _, _, err := h.authorizedEnv(ctx, in.ProjectID, in.EnvID, org.CapProjectView); err != nil {
 		return nil, err
 	}
 	// authorizedEnv proves EnvID is the project's — NOT that this deployment lives
@@ -645,8 +655,14 @@ type rollbackOutput struct {
 
 func (h *handler) rollback(ctx context.Context, in *rollbackInput) (*rollbackOutput, error) {
 	// Rollback is a write; gate on edit.
-	if _, err := h.authorizedEnv(ctx, in.ProjectID, in.EnvID, org.CapProjectEdit); err != nil {
+	p, user, err := h.authorizedEnv(ctx, in.ProjectID, in.EnvID, org.CapProjectEdit)
+	if err != nil {
 		return nil, err
+	}
+	// A rollback is a deploy: Cloud re-deploys the earlier build as a new
+	// deployment.
+	if err := h.jobs.recordTrigger(ctx, audit.ActionDeployTriggered, p.OrganizationID, user.ID, "environment", in.EnvID); err != nil {
+		return nil, contract.WithContext(ctx, contract.Internal("could not record the rollback in the audit log"))
 	}
 	d, err := h.cloud.Rollback(ctx, in.EnvID)
 	if err != nil {
@@ -671,26 +687,26 @@ func (h *handler) cloudProjectID(ctx context.Context, p project.Project) (string
 // target an environment that actually belongs to the project they hold the
 // capability on, never an arbitrary Cloud env id from another tenant. An env that
 // isn't the project's maps to the same NotFound as a missing one (no existence
-// leak). Returns the resolved Cloud project id.
-func (h *handler) authorizedEnv(ctx context.Context, projectIDParam, envID string, capability org.Capability) (string, error) {
-	p, _, err := h.loadAuthorized(ctx, projectIDParam, capability)
+// leak). Returns the project and the caller.
+func (h *handler) authorizedEnv(ctx context.Context, projectIDParam, envID string, capability org.Capability) (project.Project, auth.User, error) {
+	p, user, err := h.loadAuthorized(ctx, projectIDParam, capability)
 	if err != nil {
-		return "", err
+		return project.Project{}, auth.User{}, err
 	}
 	cloudProjectID, err := h.cloudProjectID(ctx, p)
 	if err != nil {
-		return "", err
+		return project.Project{}, auth.User{}, err
 	}
 	envs, err := h.cloud.ListEnvironments(ctx, cloudProjectID)
 	if err != nil {
-		return "", mapCloudErr(ctx, err, "environments")
+		return project.Project{}, auth.User{}, mapCloudErr(ctx, err, "environments")
 	}
 	for _, e := range envs {
 		if e.ID == envID {
-			return cloudProjectID, nil
+			return p, user, nil
 		}
 	}
-	return "", contract.WithContext(ctx, contract.NotFound("environment not found"))
+	return project.Project{}, auth.User{}, contract.WithContext(ctx, contract.NotFound("environment not found"))
 }
 
 // mapCloudErr maps a Gombit Cloud client error to a contract error, preserving the
