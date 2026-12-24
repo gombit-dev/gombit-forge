@@ -1,8 +1,8 @@
-import { render, screen } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { render, screen, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BehaviorEditor } from "./BehaviorEditor";
-import type { SpecField } from "../api/projects";
+import type { ResourceBehavior, SpecField } from "../api/projects";
 import { jsonResponse } from "../test/http";
 
 type Reply = { status: number; body?: unknown };
@@ -20,6 +20,28 @@ const FIELDS: SpecField[] = [
   { id: "fld_1", label: "Name", type: "string", code_name: "Name", storage_name: "name" },
   { id: "fld_2", label: "Email", type: "string", code_name: "Email", storage_name: "email" },
 ];
+
+const NUMERIC_FIELDS: SpecField[] = [
+  ...FIELDS,
+  { id: "fld_3", label: "Quantity", type: "integer", code_name: "Quantity", storage_name: "quantity" },
+  { id: "fld_4", label: "Amount", type: "decimal", code_name: "Amount", storage_name: "amount" },
+];
+
+// saveBehavior opens the editor on behavior, applies edit, saves, and returns
+// the request body.
+async function saveBehavior(behavior: ResourceBehavior, edit: (user: UserEvent) => Promise<void>) {
+  let saved: unknown;
+  mockApi((url, init) => {
+    if (!url.endsWith("/behavior") || init?.method !== "PATCH") return { status: 404 };
+    saved = JSON.parse(String(init.body));
+    return { status: 201, body: { data: { id: 9, spec_hash: "x" } } };
+  });
+  render(<BehaviorEditor projectID={3} resourceID="res_1" fields={NUMERIC_FIELDS} behavior={behavior} onChanged={vi.fn()} />);
+  const user = userEvent.setup();
+  await edit(user);
+  await user.click(screen.getByRole("button", { name: "Save behavior" }));
+  return saved;
+}
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -74,8 +96,26 @@ describe("BehaviorEditor", () => {
       searchable_fields: [],
       sortable_fields: [],
       filterable_fields: [],
+      aggregatable_fields: [],
     });
     expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  // #242: a save replaces the whole behavior, so a setting the editor leaves out
+  // is wiped, or rejected when a dashboard aggregate card depends on it.
+  it("keeps the aggregatable fields when something else is saved", async () => {
+    const saved = await saveBehavior({ aggregatable_fields: ["fld_3"] }, (user) => user.click(screen.getByLabelText("admin visible")));
+    expect(saved).toMatchObject({ admin_visible: true, aggregatable_fields: ["fld_3"] });
+  });
+
+  it("offers only numeric fields as aggregatable", async () => {
+    const saved = await saveBehavior({ aggregatable_fields: ["fld_3"] }, async (user) => {
+      const select = screen.getByLabelText("Aggregatable");
+      expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual(["Quantity", "Amount"]);
+      await user.deselectOptions(select, ["fld_3"]);
+      await user.selectOptions(select, ["fld_4"]);
+    });
+    expect(saved).toMatchObject({ aggregatable_fields: ["fld_4"] });
   });
 
   it("surfaces an error when the save is rejected", async () => {

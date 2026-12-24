@@ -5,8 +5,9 @@ import { updateBehavior, type ResourceBehavior, type SpecField } from "../api/pr
 
 // The per-resource behavior editor (DESIGN.md §4.3): CRUD toggles, admin
 // visibility, and which fields appear in the list / are searchable / sortable /
-// filterable. It sends the whole behavior on save (the backend PATCH replaces
-// wholesale), and a behavior edit is ABI-neutral, so it commits.
+// filterable / aggregatable (usable by a dashboard aggregate card). It sends the
+// whole behavior on save (the backend PATCH replaces wholesale), and a behavior
+// edit is ABI-neutral, so it commits.
 export function BehaviorEditor({
   projectID,
   resourceID,
@@ -29,6 +30,7 @@ export function BehaviorEditor({
     searchable_fields: behavior?.searchable_fields ?? [],
     sortable_fields: behavior?.sortable_fields ?? [],
     filterable_fields: behavior?.filterable_fields ?? [],
+    aggregatable_fields: behavior?.aggregatable_fields ?? [],
   }));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -37,7 +39,7 @@ export function BehaviorEditor({
     setState((s) => ({ ...s, [key]: e.target.checked }));
 
   const selectFields =
-    (key: "list_fields" | "searchable_fields" | "sortable_fields" | "filterable_fields") =>
+    (key: "list_fields" | "searchable_fields" | "sortable_fields" | "filterable_fields" | "aggregatable_fields") =>
     (e: ChangeEvent<HTMLSelectElement>) => {
       const chosen = Array.from(e.target.selectedOptions, (o) => o.value);
       setState((s) => ({ ...s, [key]: chosen }));
@@ -57,6 +59,9 @@ export function BehaviorEditor({
       setPending(false);
     }
   }
+
+  // The only types the spec accepts as aggregatable.
+  const numericFields = fields.filter((f) => f.type === "integer" || f.type === "decimal");
 
   return (
     <form className="behavior-editor" aria-label="Resource behavior" onSubmit={save}>
@@ -80,6 +85,9 @@ export function BehaviorEditor({
       <FieldSelect label="Searchable" selected={state.searchable_fields ?? []} fields={fields} onChange={selectFields("searchable_fields")} disabled={pending} />
       <FieldSelect label="Sortable" selected={state.sortable_fields ?? []} fields={fields} onChange={selectFields("sortable_fields")} disabled={pending} />
       <FieldSelect label="Filterable" selected={state.filterable_fields ?? []} fields={fields} onChange={selectFields("filterable_fields")} disabled={pending} />
+      {numericFields.length > 0 && (
+        <FieldSelect label="Aggregatable" selected={state.aggregatable_fields ?? []} fields={numericFields} onChange={selectFields("aggregatable_fields")} disabled={pending} />
+      )}
 
       <button type="submit" disabled={pending}>
         {pending ? "Saving…" : "Save behavior"}

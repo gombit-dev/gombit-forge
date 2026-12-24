@@ -47,6 +47,7 @@ export interface ResourceBehavior {
   searchable_fields?: string[];
   sortable_fields?: string[];
   filterable_fields?: string[];
+  aggregatable_fields?: string[];
 }
 
 // A resource as it appears in a ProjectSpec.
