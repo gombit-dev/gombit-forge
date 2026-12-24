@@ -98,9 +98,5 @@ func deriveForeignKeyName(label string, r *spec.Resource) string {
 			taken[f.StorageName] = true
 		}
 	}
-	name := base + "_id"
-	for n := 2; taken[name]; n++ {
-		name = fmt.Sprintf("%s_%d_id", base, n)
-	}
-	return name
+	return freeName(base, "_", "_id", taken)
 }

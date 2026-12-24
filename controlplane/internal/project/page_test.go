@@ -3,6 +3,7 @@ package project_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/gombit-dev/gombit-forge/controlplane/internal/project"
@@ -354,5 +355,29 @@ func TestPageEditErrors(t *testing.T) {
 
 	if _, err := svc.DeletePage(ctx, projectID, spec.MustNewID(spec.KindPage), 7); !errors.Is(err, project.ErrPageNotFound) {
 		t.Errorf("unknown page = %v, want ErrPageNotFound", err)
+	}
+}
+
+// TestLongLabelsCommit: every kind of thing a label names takes one of the full
+// 120 characters (#270).
+func TestLongLabelsCommit(t *testing.T) {
+	svc, projectID, customer, invoice := twoResourceProject(t)
+	ctx := context.Background()
+	label := strings.Repeat("Customer Account ", 7) // 119 characters
+	for kind, add := range map[string]func() (project.CandidateResult, error){
+		"resource": func() (project.CandidateResult, error) { return svc.AddResource(ctx, projectID, label, label, 7) },
+		"field": func() (project.CandidateResult, error) {
+			return svc.AddField(ctx, projectID, customer, project.FieldInput{Label: label, Type: spec.TypeString}, 7)
+		},
+		"relationship": func() (project.CandidateResult, error) {
+			return svc.AddRelationship(ctx, projectID, invoice, project.RelationshipInput{Label: label, Target: customer, InverseLabel: "Invoices"}, 7)
+		},
+		"page": func() (project.CandidateResult, error) {
+			return svc.AddPage(ctx, projectID, project.PageInput{Label: label, Type: spec.PageResourceTable, Resource: customer}, 7)
+		},
+	} {
+		if res, err := add(); err != nil || res.Outcome != project.OutcomeCommitted {
+			t.Errorf("add %s = %s (%v), %v; want committed", kind, res.Outcome, res.Diagnostics, err)
+		}
 	}
 }

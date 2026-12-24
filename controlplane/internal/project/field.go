@@ -194,11 +194,7 @@ func deriveFieldStorageName(label string, r *spec.Resource) string {
 			taken[f.StorageName] = true
 		}
 	}
-	name := base
-	for n := 2; taken[name]; n++ {
-		name = fmt.Sprintf("%s_%d", base, n)
-	}
-	return name
+	return freeName(base, "_", "", taken)
 }
 
 func removeField(fields []*spec.Field, id spec.ID) []*spec.Field {

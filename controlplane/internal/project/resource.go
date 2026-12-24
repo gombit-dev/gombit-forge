@@ -232,11 +232,28 @@ func deriveStorageName(labelPlural, label string, s *spec.ProjectSpec) string {
 			taken[r.StorageName] = true
 		}
 	}
-	name := base
-	for n := 2; taken[name]; n++ {
-		name = base + "_" + strconv.Itoa(n)
+	return freeName(base, "_", "", taken)
+}
+
+// freeName returns the first name not taken among base+tail, base+sep+"2"+tail,
+// base+sep+"3"+tail and so on, cutting base so that the whole name fits the 63
+// characters spec.IsStorageName and spec.IsSlug allow. A label can be longer. It
+// expects base in ASCII, as snakeCase and kebabCase return it.
+func freeName(base, sep, tail string, taken map[string]bool) string {
+	const maxLen = 63
+	for n := 1; ; n++ {
+		end := tail
+		if n > 1 {
+			end = sep + strconv.Itoa(n) + tail
+		}
+		stem := base
+		if room := maxLen - len(end); len(stem) > room {
+			stem = strings.TrimRight(stem[:room], sep)
+		}
+		if name := stem + end; !taken[name] {
+			return name
+		}
 	}
-	return name
 }
 
 // snakeCase folds arbitrary text into a lower_snake_case identifier that

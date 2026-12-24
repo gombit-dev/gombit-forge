@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"gorm.io/gorm"
@@ -260,11 +259,7 @@ func derivePageSlug(label string, s *spec.ProjectSpec) string {
 			taken[p.Slug] = true
 		}
 	}
-	name := base
-	for n := 2; taken[name]; n++ {
-		name = base + "-" + strconv.Itoa(n)
-	}
-	return name
+	return freeName(base, "-", "", taken)
 }
 
 // kebabCase folds arbitrary text into a lower-kebab-case slug that satisfies
