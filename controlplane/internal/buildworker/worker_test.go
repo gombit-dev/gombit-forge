@@ -82,6 +82,12 @@ type fakeCloud struct {
 	digest    string
 	idx       int
 	uploads   int
+	// getErrs fails GetBuild calls by their 0-based position; the statuses are
+	// served by the calls that succeed.
+	getErrs map[int]error
+	gets    int
+	// hang makes the first GetBuild block until its context ends.
+	hang bool
 }
 
 func (f *fakeCloud) CreateBuild(context.Context, string, string) (cloudclient.Build, error) {
@@ -95,7 +101,16 @@ func (f *fakeCloud) UploadSource(_ context.Context, _, _ string, r io.Reader) er
 	_, _ = io.Copy(io.Discard, r)
 	return nil
 }
-func (f *fakeCloud) GetBuild(context.Context, string, string) (cloudclient.Build, error) {
+func (f *fakeCloud) GetBuild(ctx context.Context, _, _ string) (cloudclient.Build, error) {
+	n := f.gets
+	f.gets++
+	if f.hang && n == 0 {
+		<-ctx.Done()
+		return cloudclient.Build{}, ctx.Err()
+	}
+	if err := f.getErrs[n]; err != nil {
+		return cloudclient.Build{}, err
+	}
 	s := f.statuses[min(f.idx, len(f.statuses)-1)]
 	f.idx++
 	digest := ""
@@ -188,5 +203,84 @@ func TestWorkerEmptyQueue(t *testing.T) {
 	did, err := w.RunOnce(context.Background())
 	if err != nil || did {
 		t.Fatalf("RunOnce on empty queue = %v, %v, want false, nil", did, err)
+	}
+}
+
+// TestWorkerKeepsTrackingAfterTransientErrors: a status poll that fails without
+// saying anything about the build is retried, and the job ends in the build's
+// real terminal state (#211).
+func TestWorkerKeepsTrackingAfterTransientErrors(t *testing.T) {
+	blip := errors.New("read tcp: connection reset by peer")
+	cloudErr := func(status int) error { return &cloudclient.Error{Status: status, Code: "unexpected"} }
+	for name, errs := range map[string]map[int]error{
+		"network error on the first poll": {0: blip},
+		"network error mid-build":         {1: blip},
+		"several in a row":                {1: blip, 2: cloudErr(503), 3: cloudErr(502), 4: blip},
+		"rate limited":                    {1: cloudErr(429)},
+		"after the build succeeded":       {2: blip},
+	} {
+		t.Run(name, func(t *testing.T) {
+			jobs := &fakeJobs{job: cloudbuild.BuildJob{ID: 1, CloudProjectID: "prj_cloud"}}
+			cloud := &fakeCloud{statuses: []string{"building", "succeeded"}, digest: "sha256:cafe", getErrs: errs}
+			if _, err := fastWorker(jobs, fakeRevs{}, fakeAsm{}, cloud).RunOnce(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if jobs.failed != nil || jobs.succeeded == nil || jobs.succeeded.digest != "sha256:cafe" {
+				t.Fatalf("failed = %+v, succeeded = %+v; want succeeded with the digest", jobs.failed, jobs.succeeded)
+			}
+		})
+	}
+}
+
+// TestWorkerAbandonsAStalledPoll: a status request that never answers is cut off
+// and retried, rather than holding the worker for the client's own timeout.
+func TestWorkerAbandonsAStalledPoll(t *testing.T) {
+	jobs := &fakeJobs{job: cloudbuild.BuildJob{ID: 1, CloudProjectID: "prj_cloud"}}
+	cloud := &fakeCloud{statuses: []string{"succeeded"}, hang: true}
+	w := New(jobs, fakeRevs{}, fakeAsm{}, cloud, Options{TrackPoll: time.Millisecond, TrackTimeout: 5 * time.Second,
+		TrackRequestTimeout: 10 * time.Millisecond}, nil)
+	if _, err := w.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if jobs.succeeded == nil {
+		t.Fatalf("failed = %+v, want succeeded", jobs.failed)
+	}
+}
+
+// TestWorkerStopsTrackingOnPermanentError: an answer that a retry can't change
+// (the build is gone, the token is refused) fails the job at once.
+func TestWorkerStopsTrackingOnPermanentError(t *testing.T) {
+	for _, status := range []int{401, 403, 404} {
+		jobs := &fakeJobs{job: cloudbuild.BuildJob{ID: 1, CloudProjectID: "prj_cloud"}}
+		cloud := &fakeCloud{statuses: []string{"building", "succeeded"}, getErrs: map[int]error{1: &cloudclient.Error{Status: status}}}
+		if _, err := fastWorker(jobs, fakeRevs{}, fakeAsm{}, cloud).RunOnce(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if jobs.failed == nil || jobs.failed.reason != failTrack || jobs.failed.status != "building" || cloud.gets != 2 {
+			t.Errorf("%d: failed = %+v after %d polls, want a tracking failure after 2", status, jobs.failed, cloud.gets)
+		}
+	}
+}
+
+// TestWorkerGivesUpOnALastingOutage: retries stop at the track timeout, backing
+// off on the way.
+func TestWorkerGivesUpOnALastingOutage(t *testing.T) {
+	errs := map[int]error{}
+	for i := range 1000 {
+		errs[i] = errors.New("cloud down")
+	}
+	jobs := &fakeJobs{job: cloudbuild.BuildJob{ID: 1, CloudProjectID: "prj_cloud"}}
+	cloud := &fakeCloud{statuses: []string{"succeeded"}, getErrs: errs}
+	w := New(jobs, fakeRevs{}, fakeAsm{}, cloud, Options{TrackPoll: time.Millisecond, TrackTimeout: 100 * time.Millisecond}, nil)
+	if _, err := w.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if jobs.failed == nil || jobs.failed.reason != failTrack {
+		t.Fatalf("failed = %+v, want a tracking failure", jobs.failed)
+	}
+	// Waits double from 1ms, so 100ms holds about 8 polls; a fixed 1ms interval
+	// would make about 100.
+	if cloud.gets < 2 || cloud.gets > 12 {
+		t.Errorf("polled %d times in 100ms, want a handful", cloud.gets)
 	}
 }

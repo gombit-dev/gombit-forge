@@ -16,9 +16,11 @@ package buildworker
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/gombit-dev/gombit-forge/controlplane/internal/cloudbuild"
@@ -90,6 +92,20 @@ func cloudTerminal(status string) bool {
 	}
 }
 
+// maxTrackBackoff caps the wait between status polls while Cloud keeps failing
+// to answer.
+const maxTrackBackoff = 30 * time.Second
+
+// permanentTrackError reports whether a failed status poll is an answer about
+// the build or the credentials that asking again won't change: a 4xx other than
+// a request timeout or a rate limit. Anything else (a network error, a 5xx)
+// says nothing about the build, which keeps running on Cloud.
+func permanentTrackError(err error) bool {
+	var ce *cloudclient.Error
+	return errors.As(err, &ce) && ce.Status >= 400 && ce.Status < 500 &&
+		ce.Status != http.StatusRequestTimeout && ce.Status != http.StatusTooManyRequests
+}
+
 // Worker claims and processes Cloud-build jobs.
 type Worker struct {
 	jobs         Jobs
@@ -99,6 +115,7 @@ type Worker struct {
 	poll         time.Duration // idle-queue poll interval
 	trackPoll    time.Duration // Cloud-build status poll interval
 	trackTimeout time.Duration // give-up budget for a single build
+	trackRequest time.Duration // time limit for one Cloud-build status request
 	renewEvery   time.Duration // lease renewal interval while a job is worked
 	log          *slog.Logger
 }
@@ -108,12 +125,15 @@ type Options struct {
 	Poll         time.Duration
 	TrackPoll    time.Duration
 	TrackTimeout time.Duration
+	// TrackRequestTimeout bounds one status poll. The Cloud client's own timeout
+	// is sized for source uploads, too long to notice a stalled poll.
+	TrackRequestTimeout time.Duration
 	// RenewEvery is how often the lease of the job being worked is renewed.
 	RenewEvery time.Duration
 }
 
 // New builds a worker. A zero Poll defaults to 5s, TrackPoll to 3s, TrackTimeout
-// to 20m; a nil logger uses slog.Default.
+// to 20m, TrackRequestTimeout to 30s; a nil logger uses slog.Default.
 func New(jobs Jobs, revs Revisions, asm Assembler, cloud Cloud, opts Options, log *slog.Logger) *Worker {
 	if opts.Poll <= 0 {
 		opts.Poll = 5 * time.Second
@@ -124,6 +144,9 @@ func New(jobs Jobs, revs Revisions, asm Assembler, cloud Cloud, opts Options, lo
 	if opts.TrackTimeout <= 0 {
 		opts.TrackTimeout = 20 * time.Minute
 	}
+	if opts.TrackRequestTimeout <= 0 {
+		opts.TrackRequestTimeout = 30 * time.Second
+	}
 	if opts.RenewEvery <= 0 {
 		opts.RenewEvery = joblease.DefaultRenewEvery
 	}
@@ -131,7 +154,7 @@ func New(jobs Jobs, revs Revisions, asm Assembler, cloud Cloud, opts Options, lo
 		log = slog.Default()
 	}
 	return &Worker{jobs: jobs, revs: revs, asm: asm, cloud: cloud, poll: opts.Poll, trackPoll: opts.TrackPoll,
-		trackTimeout: opts.TrackTimeout, renewEvery: opts.RenewEvery, log: log}
+		trackTimeout: opts.TrackTimeout, trackRequest: opts.TrackRequestTimeout, renewEvery: opts.RenewEvery, log: log}
 }
 
 // RunOnce claims at most one job and processes it, reporting whether it did any
@@ -194,56 +217,67 @@ func (w *Worker) process(ctx context.Context, job cloudbuild.BuildJob) {
 	// job so the control plane mirrors Cloud's transitions.
 	final, err := w.track(ctx, job, build.ID)
 	if err != nil {
-		w.fail(ctx, job, final, failTrack, "track build", err)
+		w.fail(ctx, job, final.Status, failTrack, "track build", err)
 		return
 	}
-	if final == "succeeded" {
-		digest := ""
-		if b, err := w.cloud.GetBuild(ctx, job.CloudProjectID, build.ID); err == nil {
-			digest = b.ArtifactDigest
-		} else {
-			// The build succeeded, so recording success is still right — but log why
-			// the digest is empty rather than leave it a silent gap.
-			w.log.Error("buildworker: build succeeded but fetching its artifact digest failed",
-				"job", job.ID, "cloud_build", build.ID, "error", err)
-		}
-		w.succeed(ctx, job, final, digest)
+	if final.Status == "succeeded" {
+		// Cloud records the digest before it reports success, so the poll that saw
+		// the success carries it.
+		w.succeed(ctx, job, final.Status, final.ArtifactDigest)
 		return
 	}
-	w.fail(ctx, job, final, failCloudBuild, "cloud build", fmt.Errorf("cloud build ended in %q", final))
+	w.fail(ctx, job, final.Status, failCloudBuild, "cloud build", fmt.Errorf("cloud build ended in %q", final.Status))
 }
 
 // track polls the Cloud build until it reaches a terminal state (or ctx/timeout),
-// reflecting each observed status onto the job. It returns the last status seen.
-func (w *Worker) track(ctx context.Context, job cloudbuild.BuildJob, cloudBuildID string) (string, error) {
+// reflecting each observed status onto the job. It returns the last build state
+// seen. A poll that fails without an answer about the build is retried, with the
+// wait doubling up to maxTrackBackoff, until the timeout.
+func (w *Worker) track(ctx context.Context, job cloudbuild.BuildJob, cloudBuildID string) (cloudclient.Build, error) {
 	deadline := time.Now().Add(w.trackTimeout)
-	ticker := time.NewTicker(w.trackPoll)
-	defer ticker.Stop()
+	wait := w.trackPoll
 
-	last := ""
+	var last cloudclient.Build
 	for {
-		b, err := w.cloud.GetBuild(ctx, job.CloudProjectID, cloudBuildID)
-		if err != nil {
-			return last, err
-		}
-		if b.Status != last {
-			last = b.Status
-			if err := w.jobs.ReflectCloudStatus(ctx, job.ID, b.Status); err != nil {
-				w.log.Error("buildworker: reflecting cloud status failed", "job", job.ID, "status", b.Status, "error", err)
+		b, err := w.getBuild(ctx, job.CloudProjectID, cloudBuildID)
+		switch {
+		case err == nil:
+			if b.Status != last.Status {
+				if err := w.jobs.ReflectCloudStatus(ctx, job.ID, b.Status); err != nil {
+					w.log.Error("buildworker: reflecting cloud status failed", "job", job.ID, "status", b.Status, "error", err)
+				}
 			}
-		}
-		if cloudTerminal(b.Status) {
-			return b.Status, nil
+			last, wait = b, w.trackPoll
+			if cloudTerminal(b.Status) {
+				return b, nil
+			}
+		case ctx.Err() != nil:
+			return last, ctx.Err()
+		case permanentTrackError(err):
+			return last, err
+		default:
+			w.log.Warn("buildworker: polling the cloud build failed; retrying",
+				"job", job.ID, "cloud_build", cloudBuildID, "retry_in", wait, "error", err)
 		}
 		if time.Now().After(deadline) {
-			return last, fmt.Errorf("cloud build did not settle within %s", w.trackTimeout)
+			return last, errors.Join(fmt.Errorf("cloud build did not settle within %s", w.trackTimeout), err)
 		}
 		select {
 		case <-ctx.Done():
 			return last, ctx.Err()
-		case <-ticker.C:
+		case <-time.After(wait):
+		}
+		if err != nil {
+			wait = max(w.trackPoll, min(2*wait, maxTrackBackoff))
 		}
 	}
+}
+
+// getBuild is one status poll, bounded by trackRequest.
+func (w *Worker) getBuild(ctx context.Context, cloudProjectID, cloudBuildID string) (cloudclient.Build, error) {
+	ctx, cancel := context.WithTimeout(ctx, w.trackRequest)
+	defer cancel()
+	return w.cloud.GetBuild(ctx, cloudProjectID, cloudBuildID)
 }
 
 // succeed records a successful build. The write is detached from the job's ctx
