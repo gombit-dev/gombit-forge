@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -165,6 +166,30 @@ func TestCreateBlankNameIsUnprocessable(t *testing.T) {
 		map[string]any{"name": "  ", "private": false})
 	if resp.Code != http.StatusUnprocessableEntity {
 		t.Errorf("blank name create = %d, want 422", resp.Code)
+	}
+}
+
+// TestCreateLimitsTheNameLength: a name longer than GitHub allows is a validation
+// error on name, not a storage failure (#257). The limit counts characters, as the
+// column does.
+func TestCreateLimitsTheNameLength(t *testing.T) {
+	projects := fakeProjects{
+		proj: project.Project{ID: 3, OrganizationID: 8},
+		head: project.Revision{ID: 77}, headOK: true,
+	}
+	f := newRoutesFixture(t, projects, fakeAuthz{})
+	userID := seedUser(t, f.db, "long@example.test")
+
+	for name, want := range map[string]int{
+		strings.Repeat("a", 100): http.StatusAccepted,
+		strings.Repeat("é", 100): http.StatusAccepted,
+		strings.Repeat("a", 101): http.StatusUnprocessableEntity,
+	} {
+		resp := f.api.Post("/api/v1/projects/3/export/github", f.cookie(t, userID),
+			map[string]any{"name": name, "private": true})
+		if resp.Code != want {
+			t.Errorf("name of %d bytes: create = %d, want %d\n%s", len(name), resp.Code, want, resp.Body.String())
+		}
 	}
 }
 

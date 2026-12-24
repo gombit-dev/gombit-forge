@@ -96,7 +96,7 @@ func toJobData(j ExportJob) exportJobData {
 type createInput struct {
 	ProjectID string `path:"projectID" doc:"Project identifier"`
 	Body      struct {
-		Name string `json:"name" doc:"Name of the GitHub repository to create"`
+		Name string `json:"name" maxLength:"100" doc:"Name of the GitHub repository to create"` // GitHub's limit, and the column's
 		// Private is deliberately required, not defaulted: the caller must make an
 		// explicit visibility choice so a project's source is never published to a
 		// public repository by omission.

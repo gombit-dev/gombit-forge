@@ -817,6 +817,7 @@
         "properties": {
           "name": {
             "description": "Name of the GitHub repository to create",
+            "maxLength": 100,
             "type": "string"
           },
           "private": {
