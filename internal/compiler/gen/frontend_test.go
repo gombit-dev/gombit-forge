@@ -361,7 +361,7 @@ func TestFrontendDateFieldsRoundTrip(t *testing.T) {
 	}
 	// An empty date or datetime must be dropped from the request body:
 	// types.Date and time.Time reject "" but accept a missing key.
-	if !strings.Contains(form, `if (body.day === "") {`) || !strings.Contains(form, `delete (body as Partial<EventFormValues>).day;`) {
+	if !strings.Contains(form, `if (body.day === "") {`) || !strings.Contains(form, `delete (body as Partial<typeof body>).day;`) {
 		t.Errorf("empty date must be omitted from the request body:\n%s", form)
 	}
 	if !strings.Contains(form, `if (body.at === "") {`) {
@@ -1359,6 +1359,46 @@ func TestFrontendFormHonorsConfig(t *testing.T) {
 	}
 	if strings.Contains(form, `register("name"`) {
 		t.Error("unconfigured field must not render")
+	}
+}
+
+func TestFrontendFormPreservesReservedStorageNames(t *testing.T) {
+	project := buildGraph2(t).Spec
+	for _, field := range project.Resources[0].Fields {
+		switch field.StorageName {
+		case "contact_email":
+			field.StorageName = "constructor"
+		case "joined_at":
+			field.StorageName = "prototype"
+		}
+	}
+	g, err := graph.Build(project)
+	if err != nil {
+		t.Fatalf("existing storage names must remain valid: %v", err)
+	}
+	form := frontendFiles(t, g)["frontend/src/forge_generated/customer/EditCustomerFormPage.tsx"]
+	for _, want := range []string{
+		`_constructor: string;`,
+		`_prototype: "",`,
+		`register("_constructor"`,
+		`register("_prototype"`,
+		`register("active")`,
+		`Object.hasOwn(record, "constructor") ? record["constructor"] : undefined`,
+		`constructor: values._constructor,`,
+		`prototype: values._prototype,`,
+		`if (body.prototype === "") {`,
+		`setError("_constructor", error, options);`,
+		`setError("_prototype", error, options);`,
+		`errors._constructor?.message`,
+	} {
+		if !strings.Contains(form, want) {
+			t.Errorf("form must contain %q", want)
+		}
+	}
+	for _, unwanted := range []string{`register("constructor"`, `register("prototype"`} {
+		if strings.Contains(form, unwanted) {
+			t.Errorf("form must avoid a reserved React Hook Form key: %q", unwanted)
+		}
 	}
 }
 
