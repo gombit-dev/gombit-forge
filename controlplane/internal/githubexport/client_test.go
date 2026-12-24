@@ -78,23 +78,24 @@ func TestCreateRepository(t *testing.T) {
 		}
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if body["name"] != "my-app" || body["auto_init"] != false {
+		if body["name"] != "my app" || body["auto_init"] != false {
 			t.Errorf("create-repo body wrong: %v", body)
 		}
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"full_name": "octo/my-app", "html_url": "https://gh.test/octo/my-app",
+			"name": "my-app", "full_name": "octo/my-app", "html_url": "https://gh.test/octo/my-app",
 			"owner": map[string]string{"login": "octo"}, "default_branch": "main",
 		})
 	}))
 	defer srv.Close()
 
 	cfg := Config{APIBaseURL: srv.URL}
-	repo, err := CreateRepository(context.Background(), srv.Client(), cfg, "tok", "my-app", true)
+	repo, err := CreateRepository(context.Background(), srv.Client(), cfg, "tok", "my app", true)
 	if err != nil {
 		t.Fatalf("create repo: %v", err)
 	}
-	if repo.FullName != "octo/my-app" || repo.Owner.Login != "octo" {
+	// The created name, which GitHub normalized, not the requested one.
+	if repo.Name != "my-app" || repo.FullName != "octo/my-app" || repo.Owner.Login != "octo" {
 		t.Errorf("repo = %+v", repo)
 	}
 }

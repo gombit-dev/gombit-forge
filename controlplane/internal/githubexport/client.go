@@ -60,6 +60,10 @@ type File struct {
 
 // Repo is the created repository, as much of it as callers need.
 type Repo struct {
+	// Name is the name GitHub created the repository under, which is not always
+	// the requested one: it replaces characters it doesn't allow ("my app"
+	// becomes "my-app"). Later calls must address the repository by it.
+	Name          string `json:"name"`
 	FullName      string `json:"full_name"`
 	HTMLURL       string `json:"html_url"`
 	Owner         Owner  `json:"owner"`

@@ -112,17 +112,19 @@ func (s *Service) ExportSpec(ctx context.Context, userID uint, repoName string, 
 	}
 
 	// From here the repo exists but is empty; on any failure roll it back so a
-	// retry with the same name isn't blocked by a leftover empty repo.
+	// retry with the same name isn't blocked by a leftover empty repo. Everything
+	// below uses the repo as GitHub created it, whose name can differ from
+	// repoName.
 	owner := repo.Owner.Login
 	module := "github.com/" + repo.FullName
 	files, err := compiler.BuildApplicationSource(ctx, s.tc, compiler.ApplicationSourceRequest{
 		Spec:       projectSpec,
 		Module:     module,
-		Name:       repoName,
+		Name:       repo.Name,
 		Provenance: compiler.NewProvenance(s.gombitVersion, revisionRef),
 	})
 	if err != nil {
-		s.rollback(ctx, token, owner, repoName)
+		s.rollback(ctx, token, owner, repo.Name)
 		return Result{}, fmt.Errorf("ghexport: assemble source: %w", err)
 	}
 
@@ -130,8 +132,8 @@ func (s *Service) ExportSpec(ctx context.Context, userID uint, repoName string, 
 	if branch == "" {
 		branch = "main"
 	}
-	if err := s.pub.PushFiles(ctx, token, owner, repoName, branch, files, "Initial export from Gombit Forge"); err != nil {
-		s.rollback(ctx, token, owner, repoName)
+	if err := s.pub.PushFiles(ctx, token, owner, repo.Name, branch, files, "Initial export from Gombit Forge"); err != nil {
+		s.rollback(ctx, token, owner, repo.Name)
 		return Result{}, fmt.Errorf("ghexport: push source: %w", err)
 	}
 

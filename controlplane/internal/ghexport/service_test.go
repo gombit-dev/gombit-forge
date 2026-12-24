@@ -65,8 +65,11 @@ func (fakeToolchain) MakeMigrations(_ context.Context, req gombit.MakeMigrations
 	return os.WriteFile(full, []byte("-- migration\n"), 0o644)
 }
 
+// fakePublisher creates repositories as GitHub does: a character it doesn't
+// allow in a name becomes a hyphen, and the response carries the name it created,
+// not the one it was asked for.
 type fakePublisher struct {
-	createdName string
+	createdName string // as requested
 	private     bool
 	pushed      struct {
 		owner, repo, branch, message string
@@ -82,7 +85,9 @@ func (f *fakePublisher) CreateRepository(_ context.Context, _, name string, priv
 	if f.createErr != nil {
 		return githubexport.Repo{}, f.createErr
 	}
+	name = strings.ReplaceAll(name, " ", "-")
 	return githubexport.Repo{
+		Name:          name,
 		FullName:      "octo/" + name,
 		HTMLURL:       "https://github.com/octo/" + name,
 		Owner:         githubexport.Owner{Login: "octo"},
@@ -211,6 +216,52 @@ func TestExportRollsBackOnAssembleError(t *testing.T) {
 	if pub.deleted != "my-app" {
 		t.Errorf("orphaned repo must be rolled back after an assembly failure; deleted=%q", pub.deleted)
 	}
+}
+
+// TestExportUsesTheCreatedRepositoryName: GitHub may create the repository under
+// another name than the requested one ("my app" becomes "my-app"). The push, and
+// the rollback of either failure, must address the repository that exists: the
+// requested name is a 404, which leaves the created one orphaned (#208).
+func TestExportUsesTheCreatedRepositoryName(t *testing.T) {
+	export := func(tc compiler.SourceToolchain, pub *fakePublisher) (Result, error) {
+		svc := NewService(fakeTokens{token: "t"}, fakeSpecs{spec: minimalSpec(), ref: "r"}, tc, pub, "v")
+		return svc.Export(context.Background(), 7, 3, "my app", false)
+	}
+
+	t.Run("push", func(t *testing.T) {
+		pub := &fakePublisher{}
+		res, err := export(fakeToolchain{}, pub)
+		if err != nil {
+			t.Fatalf("export: %v", err)
+		}
+		if pub.createdName != "my app" {
+			t.Errorf("requested name = %q, want it passed to GitHub as given", pub.createdName)
+		}
+		if pub.pushed.repo != "my-app" {
+			t.Errorf("pushed to %q, want the created repository my-app", pub.pushed.repo)
+		}
+		if res.FullName != "octo/my-app" {
+			t.Errorf("result = %+v", res)
+		}
+	})
+	t.Run("rollback after a failed push", func(t *testing.T) {
+		pub := &fakePublisher{pushErr: errors.New("push boom")}
+		if _, err := export(fakeToolchain{}, pub); err == nil {
+			t.Fatal("push failure must error")
+		}
+		if pub.deleted != "my-app" {
+			t.Errorf("rolled back %q, want the created repository my-app", pub.deleted)
+		}
+	})
+	t.Run("rollback after a failed assembly", func(t *testing.T) {
+		pub := &fakePublisher{}
+		if _, err := export(errToolchain{}, pub); err == nil {
+			t.Fatal("assembly failure must error")
+		}
+		if pub.deleted != "my-app" {
+			t.Errorf("rolled back %q, want the created repository my-app", pub.deleted)
+		}
+	})
 }
 
 // TestExportRollsBackUnderCancelledContext pins the WithoutCancel fix: when the
