@@ -123,15 +123,24 @@ func (s *Service) ListForProject(ctx context.Context, projectID uint) ([]BuildJo
 	return jobs, err
 }
 
-// Claim atomically takes the oldest queued job and marks it running, returning
-// ok=false when the queue is empty. It locks the row FOR UPDATE SKIP LOCKED so
-// concurrent workers never claim the same job and never block on one another.
+// inCloud matches a job whose source Cloud has: the build runs there whether or
+// not a worker follows it, so another worker can pick the job up where it is.
+// (The worker records cloud_status only once the source is uploaded.)
+const inCloud = "(COALESCE(cloud_build_id, '') <> '' AND COALESCE(cloud_status, '') <> '')"
+
+// Claim atomically takes a job and marks it running, returning ok=false when
+// there is none: a queued one, or one whose worker stopped following its Cloud
+// build (InCloud, with a lapsed lease). The job untouched the longest goes first,
+// so a build that never settles takes turns with the queue instead of blocking
+// it. The row is locked FOR UPDATE SKIP LOCKED, so concurrent workers never claim
+// the same job and never block on one another.
 func (s *Service) Claim(ctx context.Context) (BuildJob, bool, error) {
 	var job BuildJob
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		res := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
-			Where("status = ?", StatusQueued).
-			Order("id").
+			Where("status = ? OR (status = ? AND (lease_expires_at IS NULL OR lease_expires_at < ?) AND "+inCloud+")",
+				StatusQueued, StatusRunning, s.now().UTC()).
+			Order("updated_at, id").
 			First(&job)
 		if res.Error != nil {
 			return res.Error
@@ -158,7 +167,9 @@ func (s *Service) SetCloudBuild(ctx context.Context, jobID uint, cloudBuildID st
 
 // ReflectCloudStatus records the latest Cloud build state the worker observed on
 // a running job — how the control plane mirrors Cloud's transitions without
-// owning them. Valid only on a running job.
+// owning them. Record one only once Cloud has the source: from then on the job is
+// resumed rather than failed if its worker stops (InCloud). Valid only on a
+// running job.
 func (s *Service) ReflectCloudStatus(ctx context.Context, jobID uint, cloudStatus string) error {
 	return s.updateRunning(ctx, jobID, map[string]any{"cloud_status": cloudStatus})
 }
@@ -236,14 +247,14 @@ func (s *Service) Renew(ctx context.Context, jobID uint) error {
 	return nil
 }
 
-// ExpireAbandoned fails every running job whose lease lapsed: its worker died
-// or was stopped mid-job, so nothing will finish it. It reports how many it
-// failed. A running job with no lease was claimed before leases existed, by a
-// worker that is gone, and is failed too. The job is not re-run (see
-// internal/joblease).
+// ExpireAbandoned fails every running job whose lease lapsed before Cloud had its
+// source: its worker died or was stopped mid-job, so nothing will finish it. It
+// reports how many it failed. A running job with no lease was claimed before
+// leases existed, by a worker that is gone, and is failed too. The job is not
+// re-run (see internal/joblease). One whose build is on Cloud is left for Claim.
 func (s *Service) ExpireAbandoned(ctx context.Context) (int64, error) {
 	res := s.db.WithContext(ctx).Model(&BuildJob{}).
-		Where("status = ? AND (lease_expires_at IS NULL OR lease_expires_at < ?)", StatusRunning, s.now().UTC()).
+		Where("status = ? AND (lease_expires_at IS NULL OR lease_expires_at < ?) AND NOT "+inCloud, StatusRunning, s.now().UTC()).
 		Updates(map[string]any{"status": StatusFailed, "error": AbandonedReason, "lease_expires_at": nil})
 	return res.RowsAffected, res.Error
 }

@@ -57,7 +57,8 @@ type BuildJob struct {
 	CloudBuildID string `gorm:"size:120"`
 	// CloudStatus is the last build state the worker observed from Cloud (Cloud's
 	// own vocabulary: queued/preparing/building/…/succeeded/failed). It is how the
-	// control plane reflects Cloud's transitions (§103) without owning them.
+	// control plane reflects Cloud's transitions (§103) without owning them. Empty
+	// until Cloud has the source.
 	CloudStatus string `gorm:"size:30"`
 	// ArtifactDigest is the content-addressed digest Cloud recorded on success.
 	ArtifactDigest string `gorm:"size:120"`
@@ -71,3 +72,7 @@ type BuildJob struct {
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 }
+
+// InCloud reports whether Cloud has the job's source, so its build runs there
+// whether or not a worker follows it. The inCloud query condition is the same.
+func (j BuildJob) InCloud() bool { return j.CloudBuildID != "" && j.CloudStatus != "" }

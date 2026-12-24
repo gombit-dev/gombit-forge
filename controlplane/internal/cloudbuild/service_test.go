@@ -121,3 +121,58 @@ func TestLeaseExpiresAbandonedBuildJobs(t *testing.T) {
 		t.Error("a late worker updated the abandoned job")
 	}
 }
+
+// TestClaimResumesAJobInCloud: a job whose source Cloud has is not failed when its
+// lease lapses but claimed again, with its Cloud build, behind the jobs that
+// waited longer (#254).
+func TestClaimResumesAJobInCloud(t *testing.T) {
+	db := dbtest.DB(t)
+	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
+	svc := cloudbuild.NewService(db, cloudbuild.WithLease(2*time.Minute), cloudbuild.WithClock(func() time.Time { return now }))
+	ctx := context.Background()
+	claim := func() uint {
+		t.Helper()
+		job, ok, err := svc.Claim(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok && job.Status != cloudbuild.StatusRunning {
+			t.Fatalf("claimed job = %+v, want running", job)
+		}
+		return job.ID // 0 when there was nothing to claim
+	}
+
+	inCloud, _ := svc.Enqueue(ctx, 7, 1, 10, 100, "prj_cloud")
+	created, _ := svc.Enqueue(ctx, 7, 1, 11, 100, "prj_cloud") // its build exists, but has no source
+	waiting, _ := svc.Enqueue(ctx, 7, 1, 12, 100, "prj_cloud")
+	if a, b := claim(), claim(); a != inCloud.ID || b != created.ID {
+		t.Fatalf("claimed %d, %d; want %d, %d", a, b, inCloud.ID, created.ID)
+	}
+	for id, build := range map[uint]string{inCloud.ID: "bld_1", created.ID: "bld_2"} {
+		if err := svc.SetCloudBuild(ctx, id, build); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := svc.ReflectCloudStatus(ctx, inCloud.ID, "building"); err != nil {
+		t.Fatal(err)
+	}
+
+	now = now.Add(3 * time.Minute)
+	if n, err := svc.ExpireAbandoned(ctx); err != nil || n != 1 {
+		t.Fatalf("ExpireAbandoned = %d, %v; want 1", n, err)
+	}
+	if got, _, _ := svc.Get(ctx, created.ID); got.Status != cloudbuild.StatusFailed || got.Error != cloudbuild.AbandonedReason {
+		t.Errorf("job without a source in Cloud = %+v, want failed with the abandoned reason", got)
+	}
+
+	if id := claim(); id != waiting.ID {
+		t.Fatalf("claimed %d, want %d, which waited longer", id, waiting.ID)
+	}
+	resumed, ok, err := svc.Claim(ctx)
+	if err != nil || !ok || resumed.ID != inCloud.ID || resumed.CloudBuildID != "bld_1" || resumed.CloudStatus != "building" {
+		t.Fatalf("claim = %+v, %v, %v; want job %d with its Cloud build", resumed, ok, err, inCloud.ID)
+	}
+	if id := claim(); id != 0 {
+		t.Fatalf("claimed %d again while its lease is live", id)
+	}
+}

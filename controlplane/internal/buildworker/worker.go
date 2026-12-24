@@ -37,7 +37,8 @@ type Jobs interface {
 	MarkSucceeded(ctx context.Context, jobID uint, cloudStatus, artifactDigest string) error
 	MarkFailed(ctx context.Context, jobID uint, cloudStatus, sanitized string) error
 	// Renew extends the lease of the job being worked; ExpireAbandoned fails
-	// running jobs whose lease lapsed (internal/joblease).
+	// running jobs whose lease lapsed before Cloud had their source
+	// (internal/joblease). Claim hands out the others again.
 	Renew(ctx context.Context, jobID uint) error
 	ExpireAbandoned(ctx context.Context) (int64, error)
 }
@@ -81,8 +82,8 @@ const (
 //
 // This set is a cross-service coupling: it must track Cloud's terminal statuses.
 // A Cloud-side terminal status not listed here reads as non-terminal and is only
-// caught by track's trackTimeout — i.e. it surfaces as a 20-minute timeout rather
-// than an obvious error — so keep this in sync with gombit-cloud's build states.
+// caught by giveUpAfter — i.e. it surfaces as an hour's wait rather than an
+// obvious error — so keep this in sync with gombit-cloud's build states.
 func cloudTerminal(status string) bool {
 	switch status {
 	case "succeeded", "failed", "cancelled", "timed_out":
@@ -127,7 +128,8 @@ type Worker struct {
 	cloud        Cloud
 	poll         time.Duration // idle-queue poll interval
 	trackPoll    time.Duration // Cloud-build status poll interval
-	trackTimeout time.Duration // give-up budget for a single build
+	trackTimeout time.Duration // how long to follow a build before other jobs get a turn
+	giveUpAfter  time.Duration // age at which a job whose build won't settle fails
 	trackRequest time.Duration // time limit for one Cloud-build status request
 	renewEvery   time.Duration // lease renewal interval while a job is worked
 	log          *slog.Logger
@@ -135,9 +137,15 @@ type Worker struct {
 
 // Options configure a Worker's timing. Zero values fall back to sane defaults.
 type Options struct {
-	Poll         time.Duration
-	TrackPoll    time.Duration
+	Poll      time.Duration
+	TrackPoll time.Duration
+	// TrackTimeout is how long the worker follows one build before it leaves it
+	// to be claimed again, so that a build that won't settle doesn't hold up the
+	// queue. GiveUpAfter is the age of the job, since it was requested, from which
+	// such a build fails the job instead. Cloud limits a build to 15 minutes, but
+	// one Cloud itself lost never settles.
 	TrackTimeout time.Duration
+	GiveUpAfter  time.Duration
 	// TrackRequestTimeout bounds one status poll. The Cloud client's own timeout
 	// is sized for source uploads, too long to notice a stalled poll.
 	TrackRequestTimeout time.Duration
@@ -146,7 +154,8 @@ type Options struct {
 }
 
 // New builds a worker. A zero Poll defaults to 5s, TrackPoll to 3s, TrackTimeout
-// to 20m, TrackRequestTimeout to 30s; a nil logger uses slog.Default.
+// to 20m, GiveUpAfter to 1h, TrackRequestTimeout to 30s; a nil logger uses
+// slog.Default.
 func New(jobs Jobs, revs Revisions, asm Assembler, cloud Cloud, opts Options, log *slog.Logger) *Worker {
 	if opts.Poll <= 0 {
 		opts.Poll = 5 * time.Second
@@ -156,6 +165,9 @@ func New(jobs Jobs, revs Revisions, asm Assembler, cloud Cloud, opts Options, lo
 	}
 	if opts.TrackTimeout <= 0 {
 		opts.TrackTimeout = 20 * time.Minute
+	}
+	if opts.GiveUpAfter <= 0 {
+		opts.GiveUpAfter = time.Hour
 	}
 	if opts.TrackRequestTimeout <= 0 {
 		opts.TrackRequestTimeout = 30 * time.Second
@@ -167,7 +179,7 @@ func New(jobs Jobs, revs Revisions, asm Assembler, cloud Cloud, opts Options, lo
 		log = slog.Default()
 	}
 	return &Worker{jobs: jobs, revs: revs, asm: asm, cloud: cloud, poll: opts.Poll, trackPoll: opts.TrackPoll,
-		trackTimeout: opts.TrackTimeout, trackRequest: opts.TrackRequestTimeout, renewEvery: opts.RenewEvery, log: log}
+		trackTimeout: opts.TrackTimeout, giveUpAfter: opts.GiveUpAfter, trackRequest: opts.TrackRequestTimeout, renewEvery: opts.RenewEvery, log: log}
 }
 
 // RunOnce claims at most one job and processes it, reporting whether it did any
@@ -194,6 +206,10 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 }
 
 func (w *Worker) process(ctx context.Context, job cloudbuild.BuildJob) {
+	if job.InCloud() {
+		w.follow(ctx, job) // another worker submitted it and stopped
+		return
+	}
 	sp, ref, err := w.revs.RevisionSpec(ctx, job.RevisionID)
 	if err != nil {
 		w.fail(ctx, job, "", failLoadRevision, "load revision", err)
@@ -221,14 +237,37 @@ func (w *Worker) process(ctx context.Context, job cloudbuild.BuildJob) {
 	if err := w.jobs.SetCloudBuild(ctx, job.ID, build.ID); err != nil {
 		w.log.Error("buildworker: recording the cloud build id failed", "job", job.ID, "cloud_build", build.ID, "error", err)
 	}
+	job.CloudBuildID = build.ID
 	if err := w.cloud.UploadSource(ctx, job.CloudProjectID, build.ID, &archive); err != nil {
 		w.fail(ctx, job, build.Status, failSubmit, "upload source", err)
 		return
 	}
 
-	// Poll the Cloud build to a terminal state, reflecting each status onto the
-	// job so the control plane mirrors Cloud's transitions.
-	final, err := w.track(ctx, job, build.ID)
+	// Cloud has the source, so from here the build runs without us. Recording a
+	// status says so (InCloud); it must land even if we are shutting down.
+	if err := w.reflect(ctx, &job, build.Status); err != nil {
+		w.log.Error("buildworker: reflecting cloud status failed", "job", job.ID, "status", build.Status, "error", err)
+	}
+	w.follow(ctx, job)
+}
+
+// follow polls the job's Cloud build to a terminal state and records it. If the
+// worker is stopped first, or the build doesn't settle within trackTimeout, the
+// job stays running: the build goes on without us, and once the lease lapses the
+// job is claimed again and followed from there. Only a job older than giveUpAfter
+// fails because its build didn't settle.
+func (w *Worker) follow(ctx context.Context, job cloudbuild.BuildJob) {
+	final, err := w.track(ctx, &job)
+	if ctx.Err() != nil && !cloudTerminal(final.Status) {
+		w.log.Info("buildworker: stopped while following a cloud build; the next worker resumes it",
+			"job", job.ID, "cloud_build", job.CloudBuildID)
+		return
+	}
+	if errors.Is(err, errUnsettled) && time.Since(job.CreatedAt) < w.giveUpAfter {
+		w.log.Warn("buildworker: the cloud build has not settled; following it again later",
+			"job", job.ID, "cloud_build", job.CloudBuildID, "error", err)
+		return
+	}
 	if err != nil {
 		w.fail(ctx, job, final.Status, failTrack, "track build", err)
 		return
@@ -242,19 +281,36 @@ func (w *Worker) process(ctx context.Context, job cloudbuild.BuildJob) {
 	w.fail(ctx, job, final.Status, failCloudBuild, "cloud build", fmt.Errorf("cloud build ended in %q", final.Status))
 }
 
-// track polls the Cloud build until it reaches a terminal state (or ctx/timeout),
-// reflecting each observed status onto the job. It returns the last build state
-// seen. A poll that fails without an answer about the build is retried, with the
-// wait doubling up to maxTrackBackoff, until the timeout; refused credentials
-// are retried up to maxRefusedPolls.
-func (w *Worker) track(ctx context.Context, job cloudbuild.BuildJob, cloudBuildID string) (cloudclient.Build, error) {
+// errUnsettled is track's error for a build that reached no terminal state within
+// trackTimeout.
+var errUnsettled = errors.New("the cloud build did not settle")
+
+// reflect records a Cloud status on the job, stored and in hand. The write is
+// detached from ctx (recordCtx).
+func (w *Worker) reflect(ctx context.Context, job *cloudbuild.BuildJob, status string) error {
+	rc, cancel := w.recordCtx(ctx)
+	defer cancel()
+	if err := w.jobs.ReflectCloudStatus(rc, job.ID, status); err != nil {
+		return err
+	}
+	job.CloudStatus = status
+	return nil
+}
+
+// track polls the job's Cloud build until it reaches a terminal state (or
+// ctx/timeout), reflecting each observed status onto the job. It returns the last
+// build state seen, which starts as the job's. A poll that fails without an
+// answer about the build is retried, with the wait doubling up to
+// maxTrackBackoff, until the timeout; refused credentials are retried up to
+// maxRefusedPolls.
+func (w *Worker) track(ctx context.Context, job *cloudbuild.BuildJob) (cloudclient.Build, error) {
 	deadline := time.Now().Add(w.trackTimeout)
 	wait := w.trackPoll
 	refused := 0 // refusals in a row
 
-	var last cloudclient.Build
+	last := cloudclient.Build{Status: job.CloudStatus}
 	for {
-		b, err := w.getBuild(ctx, job.CloudProjectID, cloudBuildID)
+		b, err := w.getBuild(ctx, job.CloudProjectID, job.CloudBuildID)
 		if refusedTrackError(err) {
 			refused++
 		} else {
@@ -262,8 +318,8 @@ func (w *Worker) track(ctx context.Context, job cloudbuild.BuildJob, cloudBuildI
 		}
 		switch {
 		case err == nil:
-			if b.Status != last.Status {
-				if err := w.jobs.ReflectCloudStatus(ctx, job.ID, b.Status); err != nil {
+			if b.Status != job.CloudStatus {
+				if err := w.reflect(ctx, job, b.Status); err != nil {
 					w.log.Error("buildworker: reflecting cloud status failed", "job", job.ID, "status", b.Status, "error", err)
 				}
 			}
@@ -277,10 +333,10 @@ func (w *Worker) track(ctx context.Context, job cloudbuild.BuildJob, cloudBuildI
 			return last, err
 		default:
 			w.log.Warn("buildworker: polling the cloud build failed; retrying",
-				"job", job.ID, "cloud_build", cloudBuildID, "retry_in", wait, "error", err)
+				"job", job.ID, "cloud_build", job.CloudBuildID, "retry_in", wait, "error", err)
 		}
 		if time.Now().After(deadline) {
-			return last, errors.Join(fmt.Errorf("cloud build did not settle within %s", w.trackTimeout), err)
+			return last, errors.Join(fmt.Errorf("%w within %s", errUnsettled, w.trackTimeout), err)
 		}
 		select {
 		case <-ctx.Done():
@@ -321,16 +377,15 @@ func (w *Worker) fail(ctx context.Context, job cloudbuild.BuildJob, cloudStatus,
 	}
 }
 
-// recordCtx detaches the terminal-outcome write from the job's context: if the
-// worker is shutting down and ctx is cancelled mid-build, the build aborts on
-// that cancellation but the Mark* write must still land, or the job is stuck
-// running with no terminal state a poller can see.
+// recordCtx detaches a write from the job's context: if the worker is shutting
+// down and ctx is cancelled mid-job, what it knows about the job must still land,
+// or the job says running until its lease lapses.
 func (w *Worker) recordCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 }
 
-// expireAbandoned fails the jobs whose worker is gone, so they do not stay
-// running forever.
+// expireAbandoned fails the jobs whose worker is gone and that no worker can
+// resume, so they do not stay running forever.
 func (w *Worker) expireAbandoned(ctx context.Context) {
 	n, err := w.jobs.ExpireAbandoned(ctx)
 	if err != nil {

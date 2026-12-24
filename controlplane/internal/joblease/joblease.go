@@ -7,9 +7,11 @@
 // past its grace period, and the queue fails it with a reason the user sees.
 // It is not re-run: an export or a Cloud build that got part way has side
 // effects outside the database (a created repository, a submitted build), so
-// running it again is the user's call, not the queue's. A late worker that was
-// only slow finds the job no longer running, and its outcome write is refused
-// rather than overwriting the recorded failure.
+// running it again is the user's call, not the queue's. The exception is a Cloud
+// build Cloud already has the source of: following it is only reading, so another
+// worker picks it up (cloudbuild.Service.Claim). A late worker that was only slow
+// finds a failed job no longer running, and its outcome write is refused rather
+// than overwriting the recorded failure.
 //
 // Gombit's jobs system is not used here: its only durable driver is Redis,
 // which the control plane does not run; the queues live in its PostgreSQL.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"testing"
 	"time"
 
@@ -36,11 +37,15 @@ func (f *fakeJobs) Claim(context.Context) (cloudbuild.BuildJob, bool, error) {
 	return f.job, true, nil
 }
 func (f *fakeJobs) SetCloudBuild(_ context.Context, _ uint, id string) error {
-	f.cloudID = id
+	f.cloudID, f.job.CloudBuildID = id, id
 	return nil
 }
-func (f *fakeJobs) ReflectCloudStatus(_ context.Context, _ uint, s string) error {
+func (f *fakeJobs) ReflectCloudStatus(ctx context.Context, _ uint, s string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.reflected = append(f.reflected, s)
+	f.job.CloudStatus = s
 	return nil
 }
 func (f *fakeJobs) MarkSucceeded(_ context.Context, _ uint, status, digest string) error {
@@ -81,6 +86,7 @@ type fakeCloud struct {
 	statuses  []string // returned by GetBuild in sequence; the last repeats
 	digest    string
 	idx       int
+	creates   int
 	uploads   int
 	// getErrs fails GetBuild calls by their 0-based position; the statuses are
 	// served by the calls that succeed.
@@ -88,9 +94,14 @@ type fakeCloud struct {
 	gets    int
 	// hang makes the first GetBuild block until its context ends.
 	hang bool
+	// onUpload and onGet, when set, run inside the call (onGet with its 0-based
+	// position).
+	onUpload func()
+	onGet    func(n int)
 }
 
 func (f *fakeCloud) CreateBuild(context.Context, string, string) (cloudclient.Build, error) {
+	f.creates++
 	if f.createErr != nil {
 		return cloudclient.Build{}, f.createErr
 	}
@@ -99,11 +110,17 @@ func (f *fakeCloud) CreateBuild(context.Context, string, string) (cloudclient.Bu
 func (f *fakeCloud) UploadSource(_ context.Context, _, _ string, r io.Reader) error {
 	f.uploads++
 	_, _ = io.Copy(io.Discard, r)
+	if f.onUpload != nil {
+		f.onUpload()
+	}
 	return nil
 }
 func (f *fakeCloud) GetBuild(ctx context.Context, _, _ string) (cloudclient.Build, error) {
 	n := f.gets
 	f.gets++
+	if f.onGet != nil {
+		f.onGet(n)
+	}
 	if f.hang && n == 0 {
 		<-ctx.Done()
 		return cloudclient.Build{}, ctx.Err()
@@ -142,8 +159,8 @@ func TestWorkerHappyPath(t *testing.T) {
 	if jobs.succeeded == nil || jobs.succeeded.status != "succeeded" || jobs.succeeded.digest != "sha256:cafe" {
 		t.Fatalf("succeeded = %+v", jobs.succeeded)
 	}
-	// Cloud transitions were reflected onto the job (building, then succeeded).
-	if len(jobs.reflected) < 2 || jobs.reflected[0] != "building" {
+	// The status at upload and then Cloud's transitions were reflected onto the job.
+	if !slices.Equal(jobs.reflected, []string{"queued", "building", "succeeded"}) {
 		t.Fatalf("reflected = %v", jobs.reflected)
 	}
 	if jobs.failed != nil {
@@ -269,14 +286,78 @@ func TestWorkerStopsTrackingOnPermanentError(t *testing.T) {
 	}
 }
 
+// TestWorkerResumesABuildItStoppedFollowing: a worker shut down once Cloud has the
+// source leaves the job running, and the next one follows the same build to its
+// end instead of submitting another (#254).
+func TestWorkerResumesABuildItStoppedFollowing(t *testing.T) {
+	for name, stopAt := range map[string]func(*fakeCloud, func()){
+		"stopped as the upload ends": func(c *fakeCloud, stop func()) { c.onUpload = stop },
+		"stopped mid-build": func(c *fakeCloud, stop func()) {
+			c.onGet = func(n int) {
+				if n == 1 {
+					stop()
+				}
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Old enough to be given up on: being stopped is no reason to.
+			jobs := &fakeJobs{job: cloudbuild.BuildJob{ID: 1, CloudProjectID: "prj_cloud", CreatedAt: time.Now().Add(-48 * time.Hour)}}
+			cloud := &fakeCloud{statuses: []string{"building", "building", "building", "succeeded"}, digest: "sha256:cafe"}
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			stopAt(cloud, stop)
+			if _, err := fastWorker(jobs, fakeRevs{}, fakeAsm{}, cloud).RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if jobs.failed != nil || jobs.succeeded != nil {
+				t.Fatalf("after the shutdown: failed = %+v, succeeded = %+v; want the job still running", jobs.failed, jobs.succeeded)
+			}
+			if !jobs.job.InCloud() {
+				t.Fatalf("job = %+v, want it recorded as in Cloud", jobs.job)
+			}
+
+			jobs.claimed = false
+			if _, err := fastWorker(jobs, fakeRevs{}, fakeAsm{}, cloud).RunOnce(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if jobs.failed != nil || jobs.succeeded == nil || jobs.succeeded.digest != "sha256:cafe" {
+				t.Fatalf("failed = %+v, succeeded = %+v; want succeeded with the digest", jobs.failed, jobs.succeeded)
+			}
+			if cloud.creates != 1 || cloud.uploads != 1 {
+				t.Errorf("creates = %d, uploads = %d; want the one build followed", cloud.creates, cloud.uploads)
+			}
+		})
+	}
+}
+
+// TestWorkerLeavesABuildThatHasNotSettled: a build still going at the track timeout
+// is left for a later claim, until its job is too old (#254).
+func TestWorkerLeavesABuildThatHasNotSettled(t *testing.T) {
+	for age, gaveUp := range map[time.Duration]bool{0: false, 2 * time.Hour: true} {
+		jobs := &fakeJobs{job: cloudbuild.BuildJob{ID: 1, CloudProjectID: "prj_cloud", CreatedAt: time.Now().Add(-age)}}
+		cloud := &fakeCloud{statuses: []string{"building"}}
+		w := New(jobs, fakeRevs{}, fakeAsm{}, cloud, Options{TrackPoll: time.Millisecond, TrackTimeout: 20 * time.Millisecond}, nil)
+		if _, err := w.RunOnce(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if (jobs.failed != nil) != gaveUp || jobs.succeeded != nil {
+			t.Errorf("job requested %s ago: failed = %+v, succeeded = %+v; want given up = %v", age, jobs.failed, jobs.succeeded, gaveUp)
+		}
+		if gaveUp && jobs.failed != nil && (jobs.failed.reason != failTrack || jobs.failed.status != "building") {
+			t.Errorf("failed = %+v, want a tracking failure that keeps the last status", jobs.failed)
+		}
+	}
+}
+
 // TestWorkerGivesUpOnALastingOutage: retries stop at the track timeout, backing
-// off on the way.
+// off on the way, and fail a job that is old enough.
 func TestWorkerGivesUpOnALastingOutage(t *testing.T) {
 	errs := map[int]error{}
 	for i := range 1000 {
 		errs[i] = errors.New("cloud down")
 	}
-	jobs := &fakeJobs{job: cloudbuild.BuildJob{ID: 1, CloudProjectID: "prj_cloud"}}
+	jobs := &fakeJobs{job: cloudbuild.BuildJob{ID: 1, CloudProjectID: "prj_cloud", CreatedAt: time.Now().Add(-2 * time.Hour)}}
 	cloud := &fakeCloud{statuses: []string{"succeeded"}, getErrs: errs}
 	w := New(jobs, fakeRevs{}, fakeAsm{}, cloud, Options{TrackPoll: time.Millisecond, TrackTimeout: 100 * time.Millisecond}, nil)
 	if _, err := w.RunOnce(context.Background()); err != nil {
