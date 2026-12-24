@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/gombit-dev/gombit/config"
 	"gorm.io/gorm"
 
+	"github.com/gombit-dev/gombit-forge/controlplane/internal/audit"
 	"github.com/gombit-dev/gombit-forge/controlplane/internal/dbtest"
 	"github.com/gombit-dev/gombit-forge/controlplane/internal/org"
 )
@@ -149,5 +151,33 @@ func TestInviteRouteAuthorizes(t *testing.T) {
 		map[string]any{"email": "another@example.test", "role": "member"})
 	if resp.Code != http.StatusForbidden {
 		t.Errorf("member invite = %d, want 403\n%s", resp.Code, resp.Body.String())
+	}
+}
+
+// TestInviteLongAddress: any address Gombit accepts for a user (255 characters)
+// can be invited, and the audit trail names it whole. A longer one is a validation
+// error, not a storage failure (#258).
+func TestInviteLongAddress(t *testing.T) {
+	f := newHTTPFixture(t)
+	owner := seedUser(t, f.db, "owner@example.test")
+	o, err := f.svc.CreateOrganization(context.Background(), "Acme", "acme", owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/organizations/" + strconv.FormatUint(uint64(o.ID), 10) + "/invitations"
+	for length, want := range map[int]int{121: http.StatusOK, 255: http.StatusOK, 256: http.StatusUnprocessableEntity} {
+		email := strings.Repeat("a", length-len("@example.test")) + "@example.test"
+		resp := f.api.Post(path, f.sessionCookie(t, owner), map[string]any{"email": email, "role": "member"})
+		if resp.Code != want {
+			t.Errorf("inviting an address of %d characters = %d, want %d\n%s", length, resp.Code, want, resp.Body.String())
+			continue
+		}
+		var recorded int64
+		if err := f.db.Model(&audit.Event{}).Where("action = ? AND target_id = ?", audit.ActionMemberInvited, email).Count(&recorded).Error; err != nil {
+			t.Fatal(err)
+		}
+		if invited := want == http.StatusOK; (recorded == 1) != invited {
+			t.Errorf("address of %d characters: %d audit events, want one only if invited", length, recorded)
+		}
 	}
 }

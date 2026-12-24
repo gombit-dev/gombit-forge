@@ -131,7 +131,7 @@ func (h *Handler) listMembers(ctx context.Context, in *listMembersInput) (*listM
 type inviteMemberInput struct {
 	OrgID string `path:"orgID" doc:"Organization identifier"`
 	Body  struct {
-		Email string `json:"email" format:"email" doc:"Email address to invite"`
+		Email string `json:"email" format:"email" maxLength:"255" doc:"Email address to invite"`
 		Role  string `json:"role" enum:"owner,admin,member" doc:"Forge-level role to grant"`
 	}
 }

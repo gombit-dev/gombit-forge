@@ -1939,6 +1939,7 @@
           "email": {
             "description": "Email address to invite",
             "format": "email",
+            "maxLength": 255,
             "type": "string"
           },
           "role": {

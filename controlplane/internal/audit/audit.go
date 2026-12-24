@@ -81,8 +81,9 @@ type Event struct {
 	// TargetType and TargetID are a typed reference to the affected entity,
 	// e.g. ("invitation", "42") or ("member", "user@example.com"). Never a
 	// value, so §23's "no secret values in audit data" holds by construction.
+	// TargetID holds an email address of any length a user can have.
 	TargetType string    `gorm:"size:60"`
-	TargetID   string    `gorm:"size:120"`
+	TargetID   string    `gorm:"size:255"`
 	CreatedAt  time.Time `gorm:"index"`
 }
 
