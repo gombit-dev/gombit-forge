@@ -1502,7 +1502,7 @@ export interface components {
             slug: string;
         };
         CreatePreviewEnvironmentInputBody: {
-            /** @description Optional environment name (lowercase slug); defaults to preview-r<revision> for the current revision */
+            /** @description Optional environment name (lowercase slug); defaults to preview-r<revision> for the current revision, with a number added when that name is no longer free */
             name?: string;
             /**
              * Format: int64

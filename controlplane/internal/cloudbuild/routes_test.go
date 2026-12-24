@@ -3,6 +3,7 @@ package cloudbuild_test
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -72,6 +73,9 @@ type fakeLogs struct {
 	gotPreviewTTL        int64
 	gotPreviewSourceType string
 	gotPreviewSourceRef  string
+	// takenNames makes CreatePreviewEnvironment behave as Cloud does: a name that
+	// envs already holds, or that is listed here, conflicts; another one is created.
+	takenNames []string
 }
 
 func (f *fakeLogs) GetBuildLogs(_ context.Context, buildID, since string) ([]cloudclient.BuildLog, error) {
@@ -92,6 +96,13 @@ func (f *fakeLogs) ListEnvironments(_ context.Context, _ string) ([]cloudclient.
 func (f *fakeLogs) CreatePreviewEnvironment(_ context.Context, _, name string, ttlSeconds int64, sourceType, sourceRef string) (cloudclient.Environment, error) {
 	f.gotPreviewName, f.gotPreviewTTL = name, ttlSeconds
 	f.gotPreviewSourceType, f.gotPreviewSourceRef = sourceType, sourceRef
+	if f.takenNames != nil {
+		held := slices.ContainsFunc(f.envs, func(e cloudclient.Environment) bool { return e.Name == name })
+		if held || slices.Contains(f.takenNames, name) {
+			return cloudclient.Environment{}, &cloudclient.Error{Status: http.StatusConflict, Code: "conflict", Message: "environment name already in use"}
+		}
+		return cloudclient.Environment{ID: "env_new", Name: name, Kind: "ephemeral", State: "active"}, nil
+	}
 	return f.previewEnv, f.previewErr
 }
 
@@ -533,6 +544,52 @@ func TestCreatePreviewEnvironmentIdempotentOnConflict(t *testing.T) {
 	}
 	if !strings.Contains(resp.Body.String(), `"env_pr42"`) {
 		t.Fatalf("expected the existing preview env, got %s", resp.Body.String())
+	}
+}
+
+// TestCreatePreviewEnvironmentNameTaken: only a live preview is reused. Cloud keeps
+// a deleted preview, and a project's production, under their names, and neither is
+// a preview to deploy into (#255).
+func TestCreatePreviewEnvironmentNameTaken(t *testing.T) {
+	env := func(id, name, kind, state string) cloudclient.Environment {
+		return cloudclient.Environment{ID: id, Name: name, Kind: kind, State: state}
+	}
+	prod := env("env_prod", "production", "persistent", "")
+	cloud := &fakeLogs{}
+	fx := newRoutesFixtureWithLogs(t,
+		fakeProjects{proj: cloudLinked("prj_cloud"), head: project.Revision{ID: 42}, hasHead: true}, fakeAuthz{}, cloud)
+	user := fx.seedUser(t, "dev@example.test")
+	for name, tc := range map[string]struct {
+		ask    string // the requested name; "" leaves it to Forge
+		envs   []cloudclient.Environment
+		taken  []string // names Cloud refuses though it doesn't list them
+		status int
+		want   string // in the body
+	}{
+		"deleted preview":            {"", []cloudclient.Environment{env("env_1", "preview-r42", "ephemeral", "deleted")}, nil, 201, `"preview-r42-2"`},
+		"preview being deleted":      {"", []cloudclient.Environment{env("env_1", "preview-r42", "ephemeral", "deleting")}, nil, 201, `"preview-r42-2"`},
+		"expiring preview":           {"", []cloudclient.Environment{env("env_1", "preview-r42", "ephemeral", "expiring")}, nil, 201, `"preview-r42-2"`},
+		"persistent under that name": {"", []cloudclient.Environment{env("env_1", "preview-r42", "persistent", "")}, nil, 201, `"preview-r42-2"`},
+		"replacement is live": {"", []cloudclient.Environment{
+			env("env_1", "preview-r42", "ephemeral", "deleted"), env("env_2", "preview-r42-2", "ephemeral", "active")}, nil, 200, `"env_2"`},
+		"replacement is gone too": {"", []cloudclient.Environment{
+			env("env_1", "preview-r42", "ephemeral", "deleted"), env("env_2", "preview-r42-2", "ephemeral", "deleted")}, nil, 201, `"preview-r42-3"`},
+		"never settles":           {"", nil, []string{"preview-r42"}, 409, "already in use"},
+		"asked for production":    {"production", []cloudclient.Environment{prod}, nil, 409, "already in use"},
+		"asked for a deleted one": {"demo", []cloudclient.Environment{env("env_1", "demo", "ephemeral", "deleted")}, nil, 409, "already in use"},
+		"asked for a live one":    {"demo", []cloudclient.Environment{prod, env("env_1", "demo", "ephemeral", "active")}, nil, 200, `"env_1"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			*cloud = fakeLogs{envs: tc.envs, takenNames: append([]string{}, tc.taken...)}
+			body := map[string]any{}
+			if tc.ask != "" {
+				body["name"] = tc.ask
+			}
+			resp := fx.api.Post("/api/v1/projects/1/preview-environments", fx.cookie(t, user), body)
+			if resp.Code != tc.status || !strings.Contains(resp.Body.String(), tc.want) {
+				t.Errorf("create preview → %d %s; want %d with %s", resp.Code, resp.Body.String(), tc.status, tc.want)
+			}
+		})
 	}
 }
 

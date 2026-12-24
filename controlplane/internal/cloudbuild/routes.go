@@ -454,7 +454,7 @@ const defaultPreviewTTLSeconds = 7 * 24 * 60 * 60
 type createPreviewEnvironmentInput struct {
 	ProjectID string `path:"projectID" doc:"Project identifier"`
 	Body      struct {
-		Name       string `json:"name,omitempty" doc:"Optional environment name (lowercase slug); defaults to preview-r<revision> for the current revision"`
+		Name       string `json:"name,omitempty" doc:"Optional environment name (lowercase slug); defaults to preview-r<revision> for the current revision, with a number added when that name is no longer free"`
 		TTLSeconds int64  `json:"ttl_seconds,omitempty" doc:"Optional preview lifetime in seconds; defaults to one week, capped by Cloud"`
 	}
 }
@@ -485,10 +485,6 @@ func (h *handler) createPreviewEnvironment(ctx context.Context, in *createPrevie
 			"project": {"create a revision before previewing"},
 		}))
 	}
-	name := in.Body.Name
-	if name == "" {
-		name = fmt.Sprintf("preview-r%d", head.ID)
-	}
 	ttl := in.Body.TTLSeconds
 	if ttl <= 0 {
 		ttl = defaultPreviewTTLSeconds
@@ -498,43 +494,71 @@ func (h *handler) createPreviewEnvironment(ctx context.Context, in *createPrevie
 		"revision", strconv.FormatUint(uint64(head.ID), 10)); err != nil {
 		return nil, contract.WithContext(ctx, contract.Internal("could not record the preview in the audit log"))
 	}
-	// Provenance: mark the preview as Forge-created and pin the revision it previews.
-	env, err := h.cloud.CreatePreviewEnvironment(ctx, cloudProjectID, name, ttl, "forge", fmt.Sprintf("r%d", head.ID))
+	env, reused, err := h.ensurePreview(ctx, cloudProjectID, in.Body.Name, ttl, head.ID)
 	if err != nil {
-		// Cloud enforces (project, name) uniqueness, so a second create for the same
-		// revision 409s. A preview of a revision is a single environment you redeploy
-		// into to refresh it — so treat create as idempotent: return the existing
-		// preview (200) for the operator to reselect and redeploy, rather than a
-		// confusing Conflict on a button that looks like it should just work, or a
-		// pile of orphaned week-TTL environments for one revision.
-		var ce *cloudclient.Error
-		if errors.As(err, &ce) && ce.Status == http.StatusConflict {
-			if existing, ok, ferr := h.findEnvironmentByName(ctx, cloudProjectID, name); ferr == nil && ok {
-				return &createPreviewEnvironmentOutput{Status: http.StatusOK, Body: contract.Data[environmentData]{Data: existing}}, nil
-			}
-		}
 		return nil, mapCloudErr(ctx, err, "preview environment")
 	}
+	status := http.StatusCreated
+	if reused {
+		status = http.StatusOK
+	}
 	return &createPreviewEnvironmentOutput{
-		Status: http.StatusCreated,
+		Status: status,
 		Body:   contract.Data[environmentData]{Data: environmentData{ID: env.ID, Name: env.Name, Kind: env.Kind, State: env.State, ExpiresAt: env.ExpiresAt}},
 	}, nil
 }
 
-// findEnvironmentByName returns the project's environment with the given name, if
-// any. Used to make preview creation idempotent when Cloud reports the name is
-// already taken.
-func (h *handler) findEnvironmentByName(ctx context.Context, cloudProjectID, name string) (environmentData, bool, error) {
-	envs, err := h.cloud.ListEnvironments(ctx, cloudProjectID)
-	if err != nil {
-		return environmentData{}, false, err
+// maxPreviewCreates bounds the names ensurePreview tries when Cloud keeps
+// refusing them.
+const maxPreviewCreates = 3
+
+// ensurePreview creates a preview of the revision, named name, or preview-r<id>
+// when name is empty. Cloud keeps names unique in a project, so a second create
+// for the same revision conflicts. A preview of a revision is one environment you
+// redeploy into to refresh it, so a live preview under that name is returned
+// (reused) for the operator to deploy into, rather than a confusing Conflict or a
+// pile of week-long environments.
+//
+// Something else can hold the name: a preview that is gone or going, which Cloud
+// keeps under its name, or a persistent environment. That is no preview to deploy
+// into (#255), so a default name moves on to preview-r<id>-2, -3 and so on, and a
+// name the caller asked for stays Cloud's Conflict.
+func (h *handler) ensurePreview(ctx context.Context, cloudProjectID, name string, ttl int64, revisionID uint) (env cloudclient.Environment, reused bool, err error) {
+	revision := fmt.Sprintf("r%d", revisionID)
+	candidate := name
+	if name == "" {
+		candidate = "preview-" + revision
 	}
-	for _, e := range envs {
-		if e.Name == name {
-			return environmentData{ID: e.ID, Name: e.Name, Kind: e.Kind, State: e.State, ExpiresAt: e.ExpiresAt}, true, nil
+	for range maxPreviewCreates {
+		// Provenance: mark the preview as Forge-created and pin the revision it previews.
+		env, err = h.cloud.CreatePreviewEnvironment(ctx, cloudProjectID, candidate, ttl, "forge", revision)
+		var ce *cloudclient.Error
+		if !errors.As(err, &ce) || ce.Status != http.StatusConflict {
+			return env, false, err
+		}
+		envs, listErr := h.cloud.ListEnvironments(ctx, cloudProjectID)
+		if listErr != nil {
+			return cloudclient.Environment{}, false, err
+		}
+		byName := make(map[string]cloudclient.Environment, len(envs))
+		for _, e := range envs {
+			byName[e.Name] = e
+		}
+		for n := 2; ; n++ {
+			e, held := byName[candidate]
+			if held && e.Kind == "ephemeral" && e.State == "active" {
+				return e, true, nil
+			}
+			if name != "" {
+				return cloudclient.Environment{}, false, err
+			}
+			if !held {
+				break
+			}
+			candidate = fmt.Sprintf("preview-%s-%d", revision, n)
 		}
 	}
-	return environmentData{}, false, nil
+	return cloudclient.Environment{}, false, err
 }
 
 type createDeploymentInput struct {

@@ -857,7 +857,7 @@
         "additionalProperties": false,
         "properties": {
           "name": {
-            "description": "Optional environment name (lowercase slug); defaults to preview-r\u003crevision\u003e for the current revision",
+            "description": "Optional environment name (lowercase slug); defaults to preview-r\u003crevision\u003e for the current revision, with a number added when that name is no longer free",
             "type": "string"
           },
           "ttl_seconds": {
