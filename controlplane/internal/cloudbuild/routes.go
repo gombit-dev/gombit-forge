@@ -760,7 +760,11 @@ func mapCloudErr(ctx context.Context, err error, resource string) error {
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		msg = "cloudbuild: Gombit Cloud refused Forge's service token; check GOMBIT_CLOUD_API_TOKEN and its permissions"
 	}
-	slog.ErrorContext(ctx, msg, "resource", resource, "error", err)
+	// A caller that left cancelled the request to Cloud: no failure of Cloud's. A
+	// Cloud timeout doesn't cancel ctx, so it is logged.
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		slog.ErrorContext(ctx, msg, "resource", resource, "error", err)
+	}
 	if status == http.StatusTooManyRequests {
 		return contract.WithContext(ctx, contract.DependencyUnavailable("Gombit Cloud is receiving too many requests; try again in a moment"))
 	}

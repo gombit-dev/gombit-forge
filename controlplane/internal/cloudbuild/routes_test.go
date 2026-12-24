@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -58,6 +59,7 @@ type fakeLogs struct {
 	// Deploy surface.
 	envs            []cloudclient.Environment
 	envsErr         error
+	onEnvs          func() // when set, runs inside ListEnvironments
 	deployment      cloudclient.Deployment
 	deployErr       error
 	gotEnvID        string
@@ -93,6 +95,9 @@ func (f *fakeLogs) GetDeploymentLogs(_ context.Context, deploymentID, since stri
 }
 
 func (f *fakeLogs) ListEnvironments(_ context.Context, _ string) ([]cloudclient.Environment, error) {
+	if f.onEnvs != nil {
+		f.onEnvs()
+	}
 	return f.envs, f.envsErr
 }
 
@@ -360,6 +365,27 @@ func TestCloudErrorsMapToWhoCanFixThem(t *testing.T) {
 				t.Errorf("Cloud's text in the log = %v, want %v: %s", got, tc.logged, log.String())
 			}
 		})
+	}
+}
+
+// TestCallerGoneIsNotLoggedAsCloudFailure: a browser that leaves while Forge waits
+// for Cloud cancels the request to Cloud too, which says nothing about Cloud.
+func TestCallerGoneIsNotLoggedAsCloudFailure(t *testing.T) {
+	ctx, leave := context.WithCancel(context.Background())
+	defer leave()
+	cloud := &fakeLogs{onEnvs: leave, envsErr: fmt.Errorf("cloud: GET environments: %w", context.Canceled)}
+	fx := newRoutesFixtureWithLogs(t, fakeProjects{proj: cloudLinked("prj_cloud")}, fakeAuthz{}, cloud)
+	user := fx.seedUser(t, "viewer@example.test")
+	var log bytes.Buffer
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+
+	fx.api.GetCtx(ctx, "/api/v1/projects/1/environments", fx.cookie(t, user))
+	if ctx.Err() == nil {
+		t.Fatal("the request never reached Cloud")
+	}
+	if log.Len() != 0 {
+		t.Errorf("logged %s", log.String())
 	}
 }
 
