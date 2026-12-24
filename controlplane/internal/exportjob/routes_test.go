@@ -200,7 +200,7 @@ func TestCreateNonMemberIsNotFound(t *testing.T) {
 func TestGetOwnJob(t *testing.T) {
 	f := newRoutesFixture(t, fakeProjects{}, fakeAuthz{})
 	userID := seedUser(t, f.db, "owner@example.test")
-	job, _ := f.jobs.Enqueue(context.Background(), 3, 77, userID, "my-app", false)
+	job, _ := f.jobs.Enqueue(context.Background(), 8, 3, 77, userID, "my-app", false)
 
 	resp := f.api.Get("/api/v1/export-jobs/"+itoa(job.ID), f.cookie(t, userID))
 	if resp.Code != http.StatusOK {
@@ -223,7 +223,7 @@ func TestGetOthersJobIsNotFound(t *testing.T) {
 	f := newRoutesFixture(t, fakeProjects{}, fakeAuthz{})
 	owner := seedUser(t, f.db, "jobowner@example.test")
 	other := seedUser(t, f.db, "snooper@example.test")
-	job, _ := f.jobs.Enqueue(context.Background(), 3, 77, owner, "my-app", false)
+	job, _ := f.jobs.Enqueue(context.Background(), 8, 3, 77, owner, "my-app", false)
 
 	resp := f.api.Get("/api/v1/export-jobs/"+itoa(job.ID), f.cookie(t, other))
 	if resp.Code != http.StatusNotFound {

@@ -131,7 +131,7 @@ func (h *handler) create(ctx context.Context, in *createInput) (*createOutput, e
 		}))
 	}
 
-	job, err := h.jobs.Enqueue(ctx, p.ID, head.ID, user.ID, in.Body.Name, in.Body.Private)
+	job, err := h.jobs.Enqueue(ctx, p.OrganizationID, p.ID, head.ID, user.ID, in.Body.Name, in.Body.Private)
 	if err != nil {
 		// A blank name is a client validation error (422); anything else is a
 		// storage fault (500) and must not masquerade as "name required".

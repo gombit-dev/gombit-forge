@@ -19,7 +19,7 @@ func TestEnqueueCreatesQueuedJob(t *testing.T) {
 	db := dbtest.DB(t)
 	svc := exportjob.NewService(db)
 
-	job, err := svc.Enqueue(context.Background(), 3, 7, 11, "my-app", true)
+	job, err := svc.Enqueue(context.Background(), 8, 3, 7, 11, "my-app", true)
 	if err != nil {
 		t.Fatalf("enqueue: %v", err)
 	}
@@ -42,7 +42,7 @@ func TestEnqueueCreatesQueuedJob(t *testing.T) {
 func TestEnqueueRejectsEmptyRepoName(t *testing.T) {
 	db := dbtest.DB(t)
 	svc := exportjob.NewService(db)
-	_, err := svc.Enqueue(context.Background(), 3, 7, 11, "   ", false)
+	_, err := svc.Enqueue(context.Background(), 8, 3, 7, 11, "   ", false)
 	if !errors.Is(err, exportjob.ErrBlankRepoName) {
 		t.Errorf("blank repo name must return ErrBlankRepoName; got %v", err)
 	}
@@ -61,8 +61,8 @@ func TestClaimTakesOldestQueuedAndMarksRunning(t *testing.T) {
 	svc := exportjob.NewService(db)
 	ctx := context.Background()
 
-	first, _ := svc.Enqueue(ctx, 1, 1, 1, "first", false)
-	second, _ := svc.Enqueue(ctx, 1, 2, 1, "second", false)
+	first, _ := svc.Enqueue(ctx, 8, 1, 1, 1, "first", false)
+	second, _ := svc.Enqueue(ctx, 8, 1, 2, 1, "second", false)
 
 	claimed, ok, err := svc.Claim(ctx)
 	if err != nil || !ok {
@@ -98,8 +98,8 @@ func TestClaimSkipsLockedRow(t *testing.T) {
 	svc := exportjob.NewService(db)
 	ctx := context.Background()
 
-	first, _ := svc.Enqueue(ctx, 1, 1, 1, "first", false)
-	second, _ := svc.Enqueue(ctx, 1, 2, 1, "second", false)
+	first, _ := svc.Enqueue(ctx, 8, 1, 1, 1, "first", false)
+	second, _ := svc.Enqueue(ctx, 8, 1, 2, 1, "second", false)
 
 	// Hold a lock on the first row in an open transaction on a separate session.
 	tx := db.Begin()
@@ -123,7 +123,7 @@ func TestMarkSucceededRecordsRepoURL(t *testing.T) {
 	svc := exportjob.NewService(db)
 	ctx := context.Background()
 
-	svc.Enqueue(ctx, 1, 1, 1, "app", false)
+	svc.Enqueue(ctx, 8, 1, 1, 1, "app", false)
 	job, _, _ := svc.Claim(ctx) // running is the only legal state to mark from
 	if err := svc.MarkSucceeded(ctx, job.ID, "https://github.com/octo/app"); err != nil {
 		t.Fatalf("mark succeeded: %v", err)
@@ -139,7 +139,7 @@ func TestMarkFailedRecordsError(t *testing.T) {
 	svc := exportjob.NewService(db)
 	ctx := context.Background()
 
-	svc.Enqueue(ctx, 1, 1, 1, "app", false)
+	svc.Enqueue(ctx, 8, 1, 1, 1, "app", false)
 	job, _, _ := svc.Claim(ctx)
 	if err := svc.MarkFailed(ctx, job.ID, "assemble source failed"); err != nil {
 		t.Fatalf("mark failed: %v", err)
@@ -167,7 +167,7 @@ func TestMarkRejectsNonRunning(t *testing.T) {
 	ctx := context.Background()
 
 	// queued → succeeded is rejected; the job stays queued.
-	queued, _ := svc.Enqueue(ctx, 1, 1, 1, "app", false)
+	queued, _ := svc.Enqueue(ctx, 8, 1, 1, 1, "app", false)
 	if err := svc.MarkSucceeded(ctx, queued.ID, "https://github.com/octo/app"); err == nil {
 		t.Error("marking a queued (unclaimed) job must error")
 	}
@@ -200,8 +200,8 @@ func TestLeaseExpiresAbandonedJobs(t *testing.T) {
 	svc := exportjob.NewService(db, exportjob.WithLease(2*time.Minute), exportjob.WithClock(func() time.Time { return now }))
 	ctx := context.Background()
 
-	abandoned, _ := svc.Enqueue(ctx, 1, 1, 1, "abandoned", false)
-	live, _ := svc.Enqueue(ctx, 1, 2, 1, "live", false)
+	abandoned, _ := svc.Enqueue(ctx, 8, 1, 1, 1, "abandoned", false)
+	live, _ := svc.Enqueue(ctx, 8, 1, 2, 1, "live", false)
 	if _, _, err := svc.Claim(ctx); err != nil {
 		t.Fatal(err)
 	}

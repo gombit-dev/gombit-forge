@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/gombit-dev/gombit-forge/controlplane/internal/audit"
 	"github.com/gombit-dev/gombit-forge/controlplane/internal/joblease"
 )
 
@@ -52,7 +54,11 @@ func (s *Service) leaseEnd() time.Time { return s.now().UTC().Add(s.lease) }
 // and its head revision first, then hands the exact revision id here — so the
 // job is pinned to what the caller saw, not to whatever head becomes by the time
 // a worker runs it.
-func (s *Service) Enqueue(ctx context.Context, projectID, revisionID, userID uint, repoName string, private bool) (ExportJob, error) {
+//
+// The audit event is written with the job (orgID is the project's organization),
+// so source never leaves without a trail. It records the request: whether the
+// repository was then published is on the job.
+func (s *Service) Enqueue(ctx context.Context, orgID, projectID, revisionID, userID uint, repoName string, private bool) (ExportJob, error) {
 	if strings.TrimSpace(repoName) == "" {
 		return ExportJob{}, ErrBlankRepoName
 	}
@@ -64,7 +70,19 @@ func (s *Service) Enqueue(ctx context.Context, projectID, revisionID, userID uin
 		Private:    private,
 		Status:     StatusQueued,
 	}
-	if err := s.db.WithContext(ctx).Create(&job).Error; err != nil {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&job).Error; err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.Event{
+			OrganizationID: &orgID,
+			ActorUserID:    &userID,
+			Action:         audit.ActionSourceExported,
+			TargetType:     "export_job",
+			TargetID:       strconv.FormatUint(uint64(job.ID), 10),
+		})
+	})
+	if err != nil {
 		return ExportJob{}, err
 	}
 	return job, nil
