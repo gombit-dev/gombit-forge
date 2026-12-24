@@ -73,18 +73,24 @@ describe("BuildTrigger", () => {
   });
 
   // rebuildServer serves project 3 at a movable head; each deploy POST takes the
-  // next outcome (the last one repeats) and freezes the head, as Forge does.
+  // next outcome (the last one repeats) and freezes the head, as Forge does. The
+  // reply takes replyMS, by which time the build is already enqueued.
   function rebuildServer(outcomes: ("ok" | "down")[]) {
-    const server = { head: 5, posts: 0, built: [] as number[] };
+    const server = { head: 5, posts: 0, built: [] as number[], replyMS: 0 };
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       if ((init?.method ?? "GET") === "POST" && url.endsWith("/projects/3/deploy")) {
         const outcome = outcomes[Math.min(server.posts, outcomes.length - 1)];
         server.posts += 1;
+        if (outcome === "ok") {
+          server.built.push(server.head);
+        }
+        if (server.replyMS > 0) {
+          await new Promise((resolve) => setTimeout(resolve, server.replyMS));
+        }
         if (outcome === "down") {
           return jsonResponse(503, { error: { code: "unavailable", message: "queue is down" } });
         }
-        server.built.push(server.head);
         return jsonResponse(202, { data: { id: 100 + server.posts, project_id: 3, status: "queued" } });
       }
       if (url.endsWith("/projects/3")) {
@@ -147,6 +153,28 @@ describe("BuildTrigger", () => {
     it("does not repeat a revision built by hand in the meantime", async () => {
       const server = rebuildServer(["down", "ok"]);
       await watchThenCommit(server);
+      fireEvent.click(screen.getByRole("button", { name: /build current revision/i }));
+      await advance(60_000);
+      expect(server.built).toEqual([6]);
+      expect(screen.getByText(/last built r6/i)).toBeInTheDocument();
+    });
+
+    it("waits for a manual build still in flight when the retry comes due", async () => {
+      const server = rebuildServer(["down", "ok"]);
+      await watchThenCommit(server);
+      await advance(7000);
+      server.replyMS = 2000; // answered at 9s; the retry is due at 8s
+      fireEvent.click(screen.getByRole("button", { name: /build current revision/i }));
+      await advance(60_000);
+      expect(server.built).toEqual([6]);
+      expect(screen.getByText(/last built r6/i)).toBeInTheDocument();
+    });
+
+    it("still retries when that manual build fails too", async () => {
+      const server = rebuildServer(["down", "down", "ok"]);
+      await watchThenCommit(server);
+      await advance(7000);
+      server.replyMS = 2000;
       fireEvent.click(screen.getByRole("button", { name: /build current revision/i }));
       await advance(60_000);
       expect(server.built).toEqual([6]);
