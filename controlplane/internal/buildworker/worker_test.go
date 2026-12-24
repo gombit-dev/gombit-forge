@@ -217,6 +217,9 @@ func TestWorkerKeepsTrackingAfterTransientErrors(t *testing.T) {
 		"network error mid-build":         {1: blip},
 		"several in a row":                {1: blip, 2: cloudErr(503), 3: cloudErr(502), 4: blip},
 		"rate limited":                    {1: cloudErr(429)},
+		"token refused once":              {1: cloudErr(401)},
+		"permission refused once":         {1: cloudErr(403)},
+		"refusals that don't add up":      {0: cloudErr(401), 1: cloudErr(403), 2: cloudErr(401), 3: cloudErr(401), 4: blip, 5: cloudErr(401)},
 		"after the build succeeded":       {2: blip},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -247,17 +250,21 @@ func TestWorkerAbandonsAStalledPoll(t *testing.T) {
 	}
 }
 
-// TestWorkerStopsTrackingOnPermanentError: an answer that a retry can't change
-// (the build is gone, the token is refused) fails the job at once.
+// TestWorkerStopsTrackingOnPermanentError: a build that is gone fails the job at
+// once, and credentials Cloud keeps refusing fail it after maxRefusedPolls.
 func TestWorkerStopsTrackingOnPermanentError(t *testing.T) {
-	for _, status := range []int{401, 403, 404} {
+	for status, polls := range map[int]int{404: 1, 401: maxRefusedPolls, 403: maxRefusedPolls} {
+		errs := map[int]error{}
+		for i := range 100 {
+			errs[i+1] = &cloudclient.Error{Status: status}
+		}
 		jobs := &fakeJobs{job: cloudbuild.BuildJob{ID: 1, CloudProjectID: "prj_cloud"}}
-		cloud := &fakeCloud{statuses: []string{"building", "succeeded"}, getErrs: map[int]error{1: &cloudclient.Error{Status: status}}}
+		cloud := &fakeCloud{statuses: []string{"building", "succeeded"}, getErrs: errs}
 		if _, err := fastWorker(jobs, fakeRevs{}, fakeAsm{}, cloud).RunOnce(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if jobs.failed == nil || jobs.failed.reason != failTrack || jobs.failed.status != "building" || cloud.gets != 2 {
-			t.Errorf("%d: failed = %+v after %d polls, want a tracking failure after 2", status, jobs.failed, cloud.gets)
+		if jobs.failed == nil || jobs.failed.reason != failTrack || jobs.failed.status != "building" || cloud.gets != 1+polls {
+			t.Errorf("%d: failed = %+v after %d polls, want a tracking failure after %d", status, jobs.failed, cloud.gets, 1+polls)
 		}
 	}
 }

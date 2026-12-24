@@ -96,13 +96,26 @@ func cloudTerminal(status string) bool {
 // to answer.
 const maxTrackBackoff = 30 * time.Second
 
-// permanentTrackError reports whether a failed status poll is an answer about
-// the build or the credentials that asking again won't change: a 4xx other than
-// a request timeout or a rate limit. Anything else (a network error, a 5xx)
-// says nothing about the build, which keeps running on Cloud.
+// maxRefusedPolls is how many status polls in a row Cloud may answer with a 401
+// or 403 before the job fails. With the default poll interval and the backoff
+// that is about 45 seconds.
+const maxRefusedPolls = 5
+
+// refusedTrackError reports whether Cloud refused Forge's credentials for a
+// status poll. One refusal isn't proof they are bad: Cloud also answers 401 or
+// 403 when its own token or membership lookup fails.
+func refusedTrackError(err error) bool {
+	var ce *cloudclient.Error
+	return errors.As(err, &ce) && (ce.Status == http.StatusUnauthorized || ce.Status == http.StatusForbidden)
+}
+
+// permanentTrackError reports whether a failed status poll is an answer that
+// asking again won't change, such as a build that is gone: a 4xx other than a
+// refusal, a request timeout or a rate limit. Anything else (a network error, a
+// 5xx) says nothing about the build, which keeps running on Cloud.
 func permanentTrackError(err error) bool {
 	var ce *cloudclient.Error
-	return errors.As(err, &ce) && ce.Status >= 400 && ce.Status < 500 &&
+	return errors.As(err, &ce) && ce.Status >= 400 && ce.Status < 500 && !refusedTrackError(err) &&
 		ce.Status != http.StatusRequestTimeout && ce.Status != http.StatusTooManyRequests
 }
 
@@ -232,14 +245,21 @@ func (w *Worker) process(ctx context.Context, job cloudbuild.BuildJob) {
 // track polls the Cloud build until it reaches a terminal state (or ctx/timeout),
 // reflecting each observed status onto the job. It returns the last build state
 // seen. A poll that fails without an answer about the build is retried, with the
-// wait doubling up to maxTrackBackoff, until the timeout.
+// wait doubling up to maxTrackBackoff, until the timeout; refused credentials
+// are retried up to maxRefusedPolls.
 func (w *Worker) track(ctx context.Context, job cloudbuild.BuildJob, cloudBuildID string) (cloudclient.Build, error) {
 	deadline := time.Now().Add(w.trackTimeout)
 	wait := w.trackPoll
+	refused := 0 // refusals in a row
 
 	var last cloudclient.Build
 	for {
 		b, err := w.getBuild(ctx, job.CloudProjectID, cloudBuildID)
+		if refusedTrackError(err) {
+			refused++
+		} else {
+			refused = 0
+		}
 		switch {
 		case err == nil:
 			if b.Status != last.Status {
@@ -253,7 +273,7 @@ func (w *Worker) track(ctx context.Context, job cloudbuild.BuildJob, cloudBuildI
 			}
 		case ctx.Err() != nil:
 			return last, ctx.Err()
-		case permanentTrackError(err):
+		case permanentTrackError(err), refused >= maxRefusedPolls:
 			return last, err
 		default:
 			w.log.Warn("buildworker: polling the cloud build failed; retrying",
