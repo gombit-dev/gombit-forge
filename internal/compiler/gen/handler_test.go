@@ -2,6 +2,12 @@ package gen
 
 import (
 	"bytes"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -264,8 +270,8 @@ func TestListHandlerEmitsDeclaredQuerySurface(t *testing.T) {
 	}
 	// The query is applied via the shared database primitives.
 	wants := []string{
-		`database.FilterEq(ctx, q, "price", database.FilterInt64, input.Price)`,
-		`database.FilterEq(ctx, q, "vendor_id", database.FilterUint, input.VendorID)`,
+		`database.FilterEq(ctx, q, "price", database.FilterInt64, input.FilterPrice)`,
+		`database.FilterEq(ctx, q, "vendor_id", database.FilterUint, input.FilterVendorID)`,
 		`database.Search(ctx, q, []string{"name", "sku"}, input.Search)`,
 		`database.Ordering(ctx, q, input.Ordering, []string{"name", "price"}, "id")`,
 		// Price is declared aggregatable (#182): the list gains an ?aggregate=
@@ -287,6 +293,104 @@ func TestListHandlerEmitsDeclaredQuerySurface(t *testing.T) {
 	if strings.Contains(handlers, `"name": {Column:`) {
 		t.Error("a non-aggregatable field must not appear in the aggregate allowlist")
 	}
+}
+
+// TestListInputFieldNamesNeverCollide: a filterable field may carry any code
+// symbol the spec accepts, including one the list input already uses for its own
+// params (Page, PerPage, Search, Ordering, Aggregate) or one Huma reads as the
+// request body (Body, RawBody). Each filter must still get a struct field of its
+// own, and its FilterEq call must read that field and not the fixed param (#204).
+func TestListInputFieldNamesNeverCollide(t *testing.T) {
+	g := listInputSymbolGraph(t)
+	handlers, _ := handlerSources(t, g, "widget")
+
+	file, err := parser.ParseFile(token.NewFileSet(), "handlers.go", handlers, 0)
+	if err != nil {
+		t.Fatalf("parse handlers: %v", err)
+	}
+	object := file.Scope.Lookup("listWidgetInput")
+	if object == nil {
+		t.Fatalf("no listWidgetInput in:\n%s", handlers)
+	}
+	fieldByQuery := map[string]string{}
+	seen := map[string]bool{}
+	for _, field := range object.Decl.(*ast.TypeSpec).Type.(*ast.StructType).Fields.List {
+		tag, err := strconv.Unquote(field.Tag.Value)
+		if err != nil {
+			t.Fatalf("unquote tag %s: %v", field.Tag.Value, err)
+		}
+		for _, name := range field.Names {
+			if seen[name.Name] {
+				t.Errorf("listWidgetInput declares %s twice", name.Name)
+			}
+			seen[name.Name] = true
+			if name.Name == "Body" || name.Name == "RawBody" {
+				t.Errorf("listWidgetInput.%s: Huma reads it as the request body, not a query param", name.Name)
+			}
+			fieldByQuery[reflect.StructTag(tag).Get("query")] = name.Name
+		}
+	}
+	for _, param := range []string{"page", "per_page", "search", "ordering", "aggregate"} {
+		if fieldByQuery[param] == "" {
+			t.Errorf("list input lost its %s param", param)
+		}
+	}
+	for _, field := range g.Resources[0].Fields {
+		column := field.Spec.StorageName
+		read := regexp.MustCompile(`FilterEq\(ctx, q, "` + column + `", database\.\w+, input\.(\w+)\)`).FindStringSubmatch(handlers)
+		if read == nil {
+			t.Errorf("no filter emitted for %s", column)
+			continue
+		}
+		if read[1] != fieldByQuery[column] {
+			t.Errorf("filter on %s reads input.%s, but ?%s= binds to %s", column, read[1], column, fieldByQuery[column])
+		}
+	}
+}
+
+// listInputSymbolGraph is one resource declaring every list capability, whose
+// filterable fields are named after the list input's own params and Huma's body
+// fields. The storage names stay clear of the query params: a column named
+// "page" is a different collision, on the wire.
+func listInputSymbolGraph(t *testing.T) *graph.Graph {
+	t.Helper()
+	id := func(k spec.Kind) spec.ID { return spec.MustNewID(k) }
+	resource := &spec.Resource{
+		ID: id(spec.KindResource), Label: "Widget", CodeName: "Widget", StorageName: "widgets",
+	}
+	for _, name := range []struct{ code, storage string }{
+		{"Page", "page_num"}, {"PerPage", "page_size"}, {"Search", "search_term"},
+		{"Ordering", "sort_key"}, {"Aggregate", "agg"}, {"Body", "body_text"}, {"RawBody", "raw_text"},
+	} {
+		field := &spec.Field{
+			ID: id(spec.KindField), Label: name.code, Type: spec.TypeInteger,
+			CodeName: name.code, StorageName: name.storage,
+		}
+		if name.code == "Search" {
+			field.Type = spec.TypeString
+			resource.Behavior.SearchableFields = []spec.ID{field.ID}
+		}
+		resource.Fields = append(resource.Fields, field)
+		resource.Behavior.FilterableFields = append(resource.Behavior.FilterableFields, field.ID)
+	}
+	resource.Behavior.SortableFields = []spec.ID{resource.Fields[0].ID}
+	resource.Behavior.AggregatableFields = []spec.ID{resource.Fields[0].ID}
+
+	s := &spec.ProjectSpec{
+		SpecVersion: spec.SpecVersion,
+		Project:     spec.Project{ID: id(spec.KindProject), Name: "Acme", Slug: "acme"},
+		Database:    spec.Database{Driver: spec.DriverPostgres},
+		Auth:        spec.Auth{Mode: spec.AuthCookie},
+		Resources:   []*spec.Resource{resource},
+	}
+	if d := spec.Validate(s); d != nil {
+		t.Fatalf("fixture invalid: %s", d.Error())
+	}
+	g, err := graph.Build(s)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	return g
 }
 
 // TestListHandlerWithoutCapabilitiesStaysPlain: a resource that declares no

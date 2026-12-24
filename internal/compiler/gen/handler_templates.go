@@ -32,7 +32,7 @@ type list{{.Type}}Input struct {
 	Ordering string ` + "`" + `query:"ordering" doc:"Sort field; prefix with - for descending"` + "`" + `
 {{- end}}
 {{- range .Filters}}
-	{{.GoName}} string ` + "`" + `query:"{{.QueryName}}" doc:"Filter by {{.QueryName}}"` + "`" + `
+	{{.InputName}} string ` + "`" + `query:"{{.QueryName}}" doc:"Filter by {{.QueryName}}"` + "`" + `
 {{- end}}
 {{- if .AggregateColumns}}
 	Aggregate string ` + "`" + `query:"aggregate" doc:"Server-side aggregates, comma-separated <func>:<field> (e.g. sum:total)"` + "`" + `
@@ -97,7 +97,7 @@ func (h *Handler) list(ctx context.Context, input *list{{.Type}}Input) (*list{{.
 	var err error
 {{- end}}
 {{- range .Filters}}
-	if q, err = database.FilterEq(ctx, q, "{{.Column}}", database.{{.Kind}}, input.{{.GoName}}); err != nil {
+	if q, err = database.FilterEq(ctx, q, "{{.Column}}", database.{{.Kind}}, input.{{.InputName}}); err != nil {
 		return nil, err
 	}
 {{- end}}

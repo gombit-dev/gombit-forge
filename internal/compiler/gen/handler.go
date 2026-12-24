@@ -113,7 +113,7 @@ type fieldView struct {
 // filterView is one exact-match list filter: a string query param the handler
 // coerces server-side to Kind and applies via database.FilterEq.
 type filterView struct {
-	GoName    string // list-input struct field, e.g. Email / CustomerID
+	InputName string // list-input struct field, e.g. FilterEmail / FilterCustomerID
 	QueryName string // query-param name = the field's storage/column name
 	Column    string // DB column the filter matches on
 	Kind      string // database.FilterKind constant name, e.g. "FilterString"
@@ -125,6 +125,16 @@ type filterView struct {
 type aggregateColumnView struct {
 	Field  string // the ?aggregate= field name = the storage/column name
 	Column string // DB column the aggregate function is applied to
+}
+
+// filterInputName is the list-input struct field a filter binds to. The prefix
+// keeps user-chosen symbols apart from the names the struct already gives a
+// meaning: its own params (Page, PerPage, Search, Ordering, Aggregate) and the
+// Body and RawBody fields Huma reads as the request body. The struct is
+// unexported and the query param is named by its tag, so this is neither
+// extension ABI nor API contract, and no field symbol has to be reserved for it.
+func filterInputName(field *graph.Field) string {
+	return "Filter" + goFieldName(field)
 }
 
 // filterKind maps a Forge field type to the database.FilterKind constant the
@@ -191,7 +201,7 @@ func newResourceView(resource *graph.Resource) resourceView {
 			continue
 		}
 		view.Filters = append(view.Filters, filterView{
-			GoName:    goFieldName(field),
+			InputName: filterInputName(field),
 			QueryName: field.Spec.StorageName,
 			Column:    field.Spec.StorageName,
 			Kind:      filterKind(field.Spec.Type),

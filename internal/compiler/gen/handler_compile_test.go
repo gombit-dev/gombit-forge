@@ -102,6 +102,24 @@ func TestGeneratedHandlersCompileInGombitApp(t *testing.T) {
 	if out, err := runGoBuild(t, dir); err != nil {
 		t.Fatalf("generated code did not compile in a Gombit app:\n%s", out)
 	}
+
+	// A resource whose filterable fields are named after the list input's own
+	// params (#204), built in the same app: its package needs nothing else.
+	collisions := listInputSymbolGraph(t)
+	models, err = Models(collisions)
+	if err != nil {
+		t.Fatalf("Models: %v", err)
+	}
+	handlers, err = Handlers(collisions)
+	if err != nil {
+		t.Fatalf("Handlers: %v", err)
+	}
+	for _, file := range append(models, handlers...) {
+		writeFile(t, filepath.Join(dir, filepath.FromSlash(file.Path)), string(file.Content))
+	}
+	if out, err := runGoBuild(t, dir); err != nil {
+		t.Fatalf("fields named after list params did not compile in a Gombit app:\n%s", out)
+	}
 }
 
 func runGoModTidy(t *testing.T, dir string) (string, error) {
