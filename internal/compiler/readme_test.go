@@ -34,6 +34,23 @@ func TestREADMEHasCommandsAndOverview(t *testing.T) {
 	}
 }
 
+// TestREADMESetsUpTheEnvironmentFirst: the export has no .env, and without one
+// Gombit falls back to SQLite and the app doesn't boot, so the README creates it
+// before any command that reads it (#267).
+func TestREADMESetsUpTheEnvironmentFirst(t *testing.T) {
+	md := string(README(sampleSpec(t)))
+	last := -1
+	for _, step := range []string{
+		"```sh\ncp .env.example .env\n```", "`GOMBIT_DATABASE_DSN`", "`GOMBIT_JWT_SECRET`", "gombit db migrate",
+	} {
+		at := strings.Index(md, step)
+		if at <= last {
+			t.Fatalf("README must have %q, after the step before it:\n%s", step, md)
+		}
+		last = at
+	}
+}
+
 // TestREADMEPrefersBrandingName: the branding app name wins over the project name.
 func TestREADMEPrefersBrandingName(t *testing.T) {
 	s := sampleSpec(t)

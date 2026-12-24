@@ -9,10 +9,10 @@ import (
 )
 
 // README generates the exported project's README.md (DESIGN.md §28): a short
-// overview and the three commands to run the app with Gombit — gombit db
-// migrate, gombit dev, gombit build --embed — so the exported repository is
-// self-documenting and needs no Forge involvement (P2, D10/D11). It is
-// deterministic: the same spec produces byte-identical Markdown.
+// overview, the .env to create, and the three commands to run the app with
+// Gombit — gombit db migrate, gombit dev, gombit build --embed — so the exported
+// repository is self-documenting and needs no Forge involvement (P2, D10/D11).
+// It is deterministic: the same spec produces byte-identical Markdown.
 func README(s *spec.ProjectSpec) []byte {
 	var b strings.Builder
 
@@ -34,6 +34,14 @@ func README(s *spec.ProjectSpec) []byte {
 
 	b.WriteString("\n## Getting started\n\n")
 	b.WriteString("Install the [Gombit CLI](https://github.com/gombit-dev/gombit), then run these from the project root.\n\n")
+	// The export leaves .env out because it holds a secret (exportSkipFiles).
+	// Without one Gombit falls back to SQLite and bearer auth, and the app doesn't
+	// boot.
+	b.WriteString("Create your `.env` from the template:\n\n")
+	b.WriteString("```sh\ncp .env.example .env\n```\n\n")
+	b.WriteString("Then set two values in it:\n\n")
+	b.WriteString("- `GOMBIT_DATABASE_DSN`: the URL of an empty PostgreSQL database.\n")
+	b.WriteString("- `GOMBIT_JWT_SECRET`: a random secret of at least 32 characters, such as the output of `openssl rand -hex 32`. Don't commit it.\n\n")
 	b.WriteString("Apply database migrations:\n\n")
 	b.WriteString("```sh\ngombit db migrate\n```\n\n")
 	b.WriteString("Run the app in development:\n\n")

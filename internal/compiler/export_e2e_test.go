@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -85,14 +87,15 @@ func TestExportBuildsAndRunsOutsideForge(t *testing.T) {
 	pg := startPostgres(t, ctx)
 	defer pg.stop()
 
-	env := []string{
-		"GOMBIT_DATABASE_DRIVER=postgres",
-		"GOMBIT_DATABASE_DSN=" + pg.dsn,
-		"GOMBIT_JWT_SECRET=forge-export-e2e-secret-please-change-1",
-		"GOMBIT_AUTH_MODE=cookie",
-		"GOMBIT_COOKIE_SECURE=false",
-		"GOMBIT_COOKIE_SAMESITE=Lax",
-	}
+	// Configure it as its README says: .env from the template, with these two
+	// values set and nothing else (#267).
+	writeDotEnv(t, exportDir, map[string]string{
+		"GOMBIT_DATABASE_DSN": pg.dsn,
+		"GOMBIT_JWT_SECRET":   "forge-export-e2e-secret-please-change-1",
+	})
+	// Only for this test's client, which won't send a Secure cookie over plain
+	// HTTP as a browser does to localhost.
+	env := []string{"GOMBIT_COOKIE_SECURE=false"}
 	// Migrate, build and boot entirely from the extracted directory.
 	runCmd(t, ctx, exportDir, env, gombit.DefaultBinary, "db", "migrate")
 	// The exported app's gombit tooling sees one consistent schema chain,
@@ -124,6 +127,25 @@ func TestExportBuildsAndRunsOutsideForge(t *testing.T) {
 	}
 
 	t.Logf("export gate cleared: exported app built and served from %s (customer %s)", exportDir, customerID)
+}
+
+// writeDotEnv creates dir's .env from its .env.example, replacing the given
+// variables, each of which the template must set.
+func writeDotEnv(t *testing.T, dir string, values map[string]string) {
+	t.Helper()
+	template, err := os.ReadFile(filepath.Join(dir, ".env.example"))
+	if err != nil {
+		t.Fatalf("the export has no .env template: %v", err)
+	}
+	lines := strings.Split(string(template), "\n")
+	for name, value := range values {
+		i := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, name+"=") })
+		if i < 0 {
+			t.Fatalf(".env.example doesn't set %s", name)
+		}
+		lines[i] = name + `="` + value + `"`
+	}
+	writeAppFile(t, dir, ".env", []byte(strings.Join(lines, "\n")))
 }
 
 // extractZip writes the archive's entries under dest, creating parent dirs and
