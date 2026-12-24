@@ -116,4 +116,42 @@ describe("PagesArea", () => {
     expect(calls.some((c) => c.method === "DELETE" && c.url.includes("/pages/pag_1"))).toBe(true);
     expect(await screen.findByText(/no pages yet/i)).toBeInTheDocument();
   });
+
+  // #248: two projects with the same saved values must not share editor state.
+  it("drops unsaved edits and errors when the project changes", async () => {
+    const puts: { url: string; body: unknown }[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (init?.method === "PUT") {
+        puts.push({ url, body: JSON.parse(init.body as string) });
+        return jsonResponse(200, { data: { id: 1, spec_hash: "h" } });
+      }
+      if (init?.method === "POST") return jsonResponse(422, { error: { code: "invalid", message: "Alpha's page was refused" } });
+      if (url.endsWith("/organizations")) return jsonResponse(200, { data: [ORG] });
+      if (url.endsWith(`/organizations/${ORG.id}/projects`)) return jsonResponse(200, { data: [PROJECT, { ...PROJECT, id: 4, name: "Beta" }] });
+      return jsonResponse(200, { data: { resources: [], pages: [] } });
+    }) as unknown as typeof fetch;
+
+    render(<PagesArea />);
+    const user = await selectProject();
+    await user.type(screen.getByRole("textbox", { name: "Application name" }), "Alpha Portal");
+    await user.click(screen.getByRole("button", { name: "Add entry" }));
+    await user.type(screen.getByRole("textbox", { name: "Entry 1 label" }), "Alpha docs");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Page type" }), "dashboard");
+    await user.type(screen.getByRole("textbox", { name: "New page label" }), "Alpha home");
+    await user.click(screen.getByRole("button", { name: "Add page" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Alpha's page was refused");
+
+    await user.selectOptions(screen.getByRole("combobox", { name: "Project" }), "4");
+
+    expect(screen.getByRole("textbox", { name: "Application name" })).toHaveValue("");
+    expect(screen.queryByRole("textbox", { name: "Entry 1 label" })).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "New page label" })).toHaveValue("");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Save branding" }));
+    expect(puts).toHaveLength(1);
+    expect(puts[0].url).toMatch(/\/projects\/4\/branding$/);
+    expect(JSON.stringify(puts[0].body)).not.toContain("Alpha");
+  });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { describeError } from "../api/client";
 import { getProjectSpec, type ProjectSpec } from "../api/projects";
 import { BrandingEditor } from "./BrandingEditor";
@@ -48,7 +48,8 @@ export function PagesArea() {
       {projectID == null ? (
         <p className="muted">Select a project to build its pages.</p>
       ) : (
-        <>
+        // Keyed by project, so unsaved edits and errors never carry over to another.
+        <Fragment key={projectID}>
           <PageList
             projectID={projectID}
             pages={spec?.pages ?? []}
@@ -70,7 +71,7 @@ export function PagesArea() {
             branding={spec?.branding ?? {}}
             onChanged={() => setReloadKey((k) => k + 1)}
           />
-        </>
+        </Fragment>
       )}
     </section>
   );

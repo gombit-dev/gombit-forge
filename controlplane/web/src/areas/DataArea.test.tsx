@@ -111,4 +111,28 @@ describe("DataArea", () => {
     expect(screen.queryByText("Customer")).not.toBeInTheDocument();
     expect(screen.getByText("Post")).toBeInTheDocument();
   });
+
+  // #248: the add form and its error belong to the project they were used on.
+  it("drops the add form's input and error when the project changes", async () => {
+    mockApi((url) => {
+      if (url.endsWith("/organizations")) return { status: 200, body: { data: [ORG] } };
+      if (url.endsWith(`/organizations/${ORG.id}/projects`)) return { status: 200, body: { data: [PROJECT, { ...PROJECT, id: 4, name: "Beta" }] } };
+      if (url.endsWith("/health")) return { status: 200, body: { data: { facets: [] } } };
+      if (url.endsWith("/spec")) return { status: 200, body: { data: null } };
+      return { status: 422, body: { error: { code: "invalid", message: "Alpha's resource was refused" } } };
+    });
+    render(<DataArea />);
+    const user = userEvent.setup();
+    await screen.findByRole("option", { name: "Acme" });
+    await user.selectOptions(screen.getByRole("combobox", { name: "Organization" }), "7");
+    await user.selectOptions(await screen.findByRole("combobox", { name: "Project" }), "3");
+    await user.type(screen.getByRole("textbox", { name: "New resource label" }), "Thing");
+    await user.click(screen.getByRole("button", { name: "Add resource" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Alpha's resource was refused");
+
+    await user.selectOptions(screen.getByRole("combobox", { name: "Project" }), "4");
+
+    expect(screen.getByRole("textbox", { name: "New resource label" })).toHaveValue("");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
 });

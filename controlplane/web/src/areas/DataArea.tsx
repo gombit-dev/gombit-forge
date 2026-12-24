@@ -54,8 +54,10 @@ export function DataArea() {
         <>
           <HealthPanel projectID={projectID} reloadKey={reloadKey} />
           {/* An empty project (spec === null, no revisions) still renders the tree
-              so the first AddResource can bootstrap it. */}
+              so the first AddResource can bootstrap it. Keyed by project, so
+              unsaved edits and errors never carry over to another. */}
           <ResourceTree
+            key={projectID}
             projectID={projectID}
             resources={spec?.resources ?? []}
             onChanged={() => setReloadKey((k) => k + 1)}
