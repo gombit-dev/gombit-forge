@@ -57,7 +57,7 @@ type createProjectInput struct {
 	OrgID string `path:"orgID" doc:"Organization identifier"`
 	Body  struct {
 		Name string `json:"name" minLength:"1" maxLength:"120" doc:"Human-readable project name"`
-		Slug string `json:"slug" minLength:"1" maxLength:"120" pattern:"^[a-z0-9]+(-[a-z0-9]+)*$" doc:"URL-safe unique key within the org"`
+		Slug string `json:"slug" minLength:"1" maxLength:"63" pattern:"^[a-z][a-z0-9]*(-[a-z0-9]+)*$" doc:"URL-safe unique key within the org, starting with a letter"`
 	}
 }
 
@@ -84,6 +84,16 @@ func (h *Handler) createProject(ctx context.Context, in *createProjectInput) (*c
 		return nil, mapError(ctx, err, "create project")
 	}
 	p, err := h.svc.CreateProject(ctx, orgID, in.Body.Name, in.Body.Slug, user.ID)
+	var invalid *InvalidProjectError
+	if errors.As(err, &invalid) {
+		// Keyed by the request's own fields, not the spec's paths.
+		fields := map[string][]string{}
+		for _, d := range invalid.Diagnostics {
+			key := strings.TrimPrefix(d.Path, "$.project.")
+			fields[key] = append(fields[key], d.Message)
+		}
+		return nil, contract.WithContext(ctx, contract.Validation("invalid project", fields))
+	}
 	if err != nil {
 		return nil, mapError(ctx, err, "create project")
 	}

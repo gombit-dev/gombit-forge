@@ -29,6 +29,16 @@ var (
 	ErrCorruptLineage = errors.New("project: head revision missing")
 )
 
+// InvalidProjectError is CreateProject's refusal of a name or slug the project's
+// spec would not accept.
+type InvalidProjectError struct {
+	Diagnostics spec.Diagnostics
+}
+
+func (e *InvalidProjectError) Error() string {
+	return "project: invalid project: " + e.Diagnostics.Error()
+}
+
 // Service holds project and revision operations.
 //
 // now is a seam for a future timestamp-ordering test to replace; today it is
@@ -47,10 +57,17 @@ func NewService(db *gorm.DB) *Service {
 // CreateProject creates an empty project in an organization. It has no revisions
 // until CreateRevision is called, so HeadRevisionID is nil.
 //
+// The first edit builds the project's spec from this row and nothing can rename a
+// project, so a name or slug that spec would refuse is refused here, with an
+// *InvalidProjectError.
+//
 // Authorization (the caller's org role) is applied by the API layer (#39); this
 // is the data operation.
 func (s *Service) CreateProject(ctx context.Context, orgID uint, name, slug string, createdBy uint) (Project, error) {
 	p := Project{OrganizationID: orgID, Name: name, Slug: slug, CreatedBy: createdBy}
+	if ds := spec.Validate(bootstrapSpec(p)); ds != nil {
+		return Project{}, &InvalidProjectError{Diagnostics: ds}
+	}
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(&p).Error; err != nil {
 			return err

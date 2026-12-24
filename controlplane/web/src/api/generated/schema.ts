@@ -1513,7 +1513,7 @@ export interface components {
         CreateProjectInputBody: {
             /** @description Human-readable project name */
             name: string;
-            /** @description URL-safe unique key within the org */
+            /** @description URL-safe unique key within the org, starting with a letter */
             slug: string;
         };
         CredentialsBody: {

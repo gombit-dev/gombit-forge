@@ -879,10 +879,10 @@
             "type": "string"
           },
           "slug": {
-            "description": "URL-safe unique key within the org",
-            "maxLength": 120,
+            "description": "URL-safe unique key within the org, starting with a letter",
+            "maxLength": 63,
             "minLength": 1,
-            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+            "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
             "type": "string"
           }
         },
