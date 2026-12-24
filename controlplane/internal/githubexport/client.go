@@ -20,7 +20,13 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
+
+// requestTimeout bounds each GitHub call, including reading the answer. Without
+// it a call GitHub never answers would hold the export worker, and every job
+// queued behind it, forever. A variable so tests can shorten it.
+var requestTimeout = time.Minute
 
 // Config carries the OAuth app credentials and the API/OAuth base URLs. The base
 // URLs default to public GitHub when empty and are overridable for tests and for
@@ -254,23 +260,29 @@ func jsonRequest(ctx context.Context, method, u, token string, payload any) (*ht
 }
 
 // do sends req, checks the status, and decodes the JSON body into out (nil to
-// discard). A non-expected status returns an error carrying GitHub's message.
+// discard). A non-expected status returns an error carrying GitHub's message. The
+// whole exchange has requestTimeout to finish.
 func do(client *http.Client, req *http.Request, wantStatus int, out any) error {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	resp, err := client.Do(req)
+	ctx, cancel := context.WithTimeout(req.Context(), requestTimeout)
+	defer cancel()
+	resp, err := client.Do(req.WithContext(ctx))
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != wantStatus {
 		return fmt.Errorf("githubexport: %s %s: unexpected status %d: %s",
 			req.Method, req.URL.Path, resp.StatusCode, strings.TrimSpace(string(data)))
 	}
 	if out == nil {
 		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("githubexport: read response: %w", err)
 	}
 	if err := json.Unmarshal(data, out); err != nil {
 		return fmt.Errorf("githubexport: decode response: %w", err)

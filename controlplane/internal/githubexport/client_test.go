@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAuthorizeURL(t *testing.T) {
@@ -283,5 +285,46 @@ func TestDoSurfacesGitHubError(t *testing.T) {
 	_, err := CreateRepository(context.Background(), srv.Client(), cfg, "tok", "dup", false)
 	if err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Errorf("error must surface GitHub's message; got %v", err)
+	}
+}
+
+// TestRequestsTimeOut: a GitHub that accepts a request and never finishes
+// answering fails the call, though neither the caller's context nor its client
+// has a deadline. The export worker's have none (#253).
+func TestRequestsTimeOut(t *testing.T) {
+	defer func(d time.Duration) { requestTimeout = d }(requestTimeout)
+	requestTimeout = 50 * time.Millisecond
+
+	for name, answer := range map[string]func(http.ResponseWriter){
+		"no answer": func(http.ResponseWriter) {},
+		"unfinished answer": func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"name":`)
+			w.(http.Flusher).Flush()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			release := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				answer(w)
+				<-release
+			}))
+			defer srv.Close()
+			defer close(release)
+
+			done := make(chan error, 1)
+			go func() {
+				_, err := CreateRepository(context.Background(), nil, Config{APIBaseURL: srv.URL}, "tok", "my-app", true)
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("err = %v, want the deadline", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Error("still waiting for GitHub after 5s")
+			}
+		})
 	}
 }
