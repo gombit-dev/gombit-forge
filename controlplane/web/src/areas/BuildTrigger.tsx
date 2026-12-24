@@ -10,6 +10,12 @@ import { getProject } from "../api/projects";
 const POLL_MS = 4000;
 const DEBOUNCE_MS = 4000;
 
+// How long auto-rebuild waits before retrying a build it couldn't enqueue. The
+// wait doubles up to the maximum, so an outage isn't met with a request every few
+// seconds for as long as the tab is open.
+const RETRY_MS = 8000;
+const RETRY_MAX_MS = 60_000;
+
 // BuildTrigger starts Cloud builds for a project's current revision (#71): a
 // manual "Build current revision" action, and an opt-in "auto-rebuild on changes"
 // that watches the head revision and rebuilds — debounced — whenever the editor
@@ -38,16 +44,29 @@ export function BuildTrigger({
   const onStarted = useRef(onBuildStarted);
   onStarted.current = onBuildStarted;
 
-  const runBuild = useCallback(async () => {
+  // The head revision auto-rebuild last saw, and the newest one known to have a
+  // build enqueued. Refs, because a manual build counts too: it must stop
+  // auto-rebuild from building the same revision again.
+  const lastSeen = useRef<number | null>(null);
+  const lastBuilt = useRef<number | null>(null);
+
+  // Enqueues a build of the current head. Resolves to null once it is enqueued,
+  // or to the reason it wasn't.
+  const runBuild = useCallback(async (): Promise<string | null> => {
+    // Forge freezes the head as it is when the request arrives, so a build that
+    // is accepted covers at least the revision seen before sending it.
+    const covers = lastSeen.current;
     setBusy(true);
     setError(null);
     try {
       const job = await triggerDeploy(projectID);
+      lastBuilt.current = covers;
       onStarted.current(job);
-      return job.id;
-    } catch (e) {
-      setError(describeError(e));
       return null;
+    } catch (e) {
+      const reason = describeError(e);
+      setError(reason);
+      return reason;
     } finally {
       setBusy(false);
     }
@@ -63,20 +82,33 @@ export function BuildTrigger({
     }
     let active = true;
     let pollTimer: ReturnType<typeof setTimeout> | undefined;
-    let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+    let buildTimer: ReturnType<typeof setTimeout> | undefined;
     let initialized = false;
-    let lastSeen: number | null = null;
-    let lastBuilt: number | null = null;
 
-    const scheduleBuild = (head: number) => {
-      if (debounceTimer) clearTimeout(debounceTimer);
-      setAutoStatus(`Change detected (r${head}) — rebuilding when it settles…`);
-      debounceTimer = setTimeout(() => {
-        if (!active || head === lastBuilt) return;
-        lastBuilt = head;
+    // Builds head after waitMS, unless a newer revision replaces it first. If the
+    // build can't be enqueued, tries again after retryMS: the poll only reacts to
+    // a new head, so nothing else would build this one.
+    const scheduleBuild = (head: number, waitMS: number, retryMS: number) => {
+      if (buildTimer) clearTimeout(buildTimer);
+      buildTimer = setTimeout(() => {
+        if (!active) return;
+        const built = `Watching for changes (last built r${head})…`;
+        if (head === lastBuilt.current) {
+          setAutoStatus(built);
+          return;
+        }
         setAutoStatus(`Rebuilding r${head}…`);
-        void runBuild().then(() => active && setAutoStatus(`Watching for changes (last built r${head})…`));
-      }, DEBOUNCE_MS);
+        void runBuild().then((failure) => {
+          // A newer revision has its own build scheduled, and its own status.
+          if (!active || head !== lastSeen.current) return;
+          if (failure === null) {
+            setAutoStatus(built);
+            return;
+          }
+          setAutoStatus(`Couldn't start the build of r${head}: ${failure}. Retrying…`);
+          scheduleBuild(head, retryMS, Math.min(retryMS * 2, RETRY_MAX_MS));
+        });
+      }, waitMS);
     };
 
     const poll = () => {
@@ -87,12 +119,13 @@ export function BuildTrigger({
           const head = p.head_revision_id ?? null;
           if (!initialized) {
             initialized = true;
-            lastSeen = head;
-            lastBuilt = head; // don't rebuild the revision that's already current
+            lastSeen.current = head;
+            lastBuilt.current = head; // don't rebuild the revision that's already current
             setAutoStatus("Watching for changes…");
-          } else if (head != null && head !== lastSeen) {
-            lastSeen = head;
-            scheduleBuild(head);
+          } else if (head != null && head !== lastSeen.current) {
+            lastSeen.current = head;
+            setAutoStatus(`Change detected (r${head}) — rebuilding when it settles…`);
+            scheduleBuild(head, DEBOUNCE_MS, RETRY_MS);
           }
           pollTimer = setTimeout(poll, POLL_MS);
         })
@@ -106,7 +139,7 @@ export function BuildTrigger({
     return () => {
       active = false;
       if (pollTimer) clearTimeout(pollTimer);
-      if (debounceTimer) clearTimeout(debounceTimer);
+      if (buildTimer) clearTimeout(buildTimer);
     };
   }, [projectID, autoRebuild, runBuild]);
 
