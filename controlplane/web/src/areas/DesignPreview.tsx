@@ -122,6 +122,15 @@ function resolveFields(resource: SpecResource | undefined, ids?: string[]): Spec
   return ids.map((id) => fields.find((f) => f.id === id)).filter((f): f is SpecField => f != null);
 }
 
+// tableColumns mirrors the compiler's rule (tableColumns in
+// internal/compiler/graph/graph.go): the page's columns, else the resource's
+// list fields, else every field except the relationships.
+function tableColumns(resource: SpecResource | undefined, page: SpecPage): SpecField[] {
+  const ids = page.table?.columns?.length ? page.table.columns : resource?.behavior?.list_fields;
+  if (ids?.length) return resolveFields(resource, ids);
+  return (resource?.fields ?? []).filter((f) => f.type !== "belongs_to");
+}
+
 // hasMany finds the resources that reference `resourceId` through a belongs_to
 // field — the has_many side surfaced on a detail page (ADR §53 structure).
 function hasMany(resources: SpecResource[], resourceId: string) {
@@ -146,7 +155,7 @@ function PagePreview({ page, resources }: { page: SpecPage; resources: SpecResou
 }
 
 function TablePreview({ page, resource }: { page: SpecPage; resource: SpecResource | undefined }) {
-  const columns = resolveFields(resource, page.table?.columns);
+  const columns = tableColumns(resource, page);
   return (
     <table className="preview-table">
       <thead>

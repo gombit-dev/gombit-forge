@@ -38,13 +38,13 @@ const SPEC = {
   branding: { app_name: "Acme Suite", accent_color: "#2563eb", appearance: "dark" },
 };
 
-function wire() {
+function wire(spec: unknown = SPEC) {
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input.toString();
     let body: unknown = {};
     if (url.endsWith("/organizations")) body = { data: [ORG] };
     else if (url.endsWith(`/organizations/${ORG.id}/projects`)) body = { data: [PROJECT] };
-    else if (url.endsWith(`/projects/${PROJECT.id}/spec`)) body = { data: SPEC };
+    else if (url.endsWith(`/projects/${PROJECT.id}/spec`)) body = { data: spec };
     return jsonResponse(200, body);
   }) as unknown as typeof fetch;
 }
@@ -105,5 +105,33 @@ describe("DesignPreview", () => {
     // Dashboard shows the count card label.
     const dash = within(frame).getByLabelText("Home (dashboard)");
     expect(dash).toHaveTextContent("Customers");
+  });
+
+  // #249: the preview's columns follow the compiler's rule (tableColumns in
+  // internal/compiler/graph): the page's columns, else the resource's list
+  // fields, else its fields without the relationships.
+  it.each([
+    ["the page's columns", { columns: ["fld_total", "fld_fk"] }, ["fld_num"], ["id", "Total", "Customer"]],
+    ["the resource's list fields", undefined, ["fld_num", "fld_fk"], ["id", "Number", "Customer"]],
+    ["the list fields when the page's columns are empty", { columns: [] }, ["fld_num"], ["id", "Number"]],
+    ["the fields without relationships", undefined, undefined, ["id", "Number", "Total"]],
+  ])("gives a table page %s", async (_, table, listFields, headers) => {
+    const invoice = {
+      ...SPEC.resources[1],
+      fields: [
+        { id: "fld_num", label: "Number", type: "string", code_name: "Number", storage_name: "number" },
+        ...SPEC.resources[1].fields,
+        { id: "fld_total", label: "Total", type: "decimal", code_name: "Total", storage_name: "total" },
+      ],
+      behavior: { list_fields: listFields },
+    };
+    wire({
+      resources: [SPEC.resources[0], invoice],
+      pages: [{ id: "pag_i", slug: "invoices", label: "Invoices", type: "resource_table", resource: "res_i", table }],
+    });
+    render(<DesignPreview />);
+    await selectProject();
+    const page = await screen.findByLabelText("Invoices (resource_table)");
+    expect(within(page).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(headers);
   });
 });
