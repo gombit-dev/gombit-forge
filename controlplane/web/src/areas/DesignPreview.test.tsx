@@ -30,6 +30,7 @@ const SPEC = {
     { id: "pag_t", slug: "customers", label: "Customers", type: "resource_table", resource: "res_c", table: { columns: ["fld_e"] } },
     { id: "pag_d", slug: "customer", label: "Customer", type: "resource_detail", resource: "res_c" },
     { id: "pag_h", slug: "home", label: "Home", type: "dashboard", dashboard: { count_cards: [{ label: "Customers", resource: "res_c" }] } },
+    { id: "pag_r", slug: "revenue", label: "Revenue", type: "dashboard", dashboard: { aggregate_cards: [{ label: "Invoiced", resource: "res_i", field: "fld_total", op: "sum" }, { label: "Largest invoice", resource: "res_i", field: "fld_total", op: "max" }] } },
   ],
   navigation: [
     { id: "n1", label: "Home", target: "page", page: "pag_h" },
@@ -75,6 +76,16 @@ describe("DesignPreview", () => {
     expect(banner).toHaveTextContent(/structure only/i);
     expect(banner).toHaveTextContent(/hooks/i);
     expect(banner).toHaveTextContent(/does not validate runtime/i);
+  });
+
+  // #250: a dashboard with nothing but aggregate cards previewed as empty.
+  it("renders a dashboard's aggregate cards", async () => {
+    wire();
+    render(<DesignPreview />);
+    await selectProject();
+    const page = await screen.findByLabelText("Revenue (dashboard)");
+    const cards = [...page.querySelectorAll(".preview-count-card")].map((c) => c.textContent);
+    expect(cards).toEqual(["Invoiced—sum", "Largest invoice—max"]);
   });
 
   it("renders branding, navigation and page structure from the spec", async () => {

@@ -126,10 +126,19 @@ export interface SpecDashboardCard {
   limit?: number;
 }
 
+// A dashboard card showing one aggregate over a resource's numeric field.
+export interface SpecAggregateCard {
+  label: string;
+  resource: string;
+  field: string;
+  op: "sum" | "avg" | "min" | "max";
+}
+
 // A dashboard page's configuration.
 export interface SpecDashboardConfig {
   count_cards?: SpecDashboardCard[];
   recent_lists?: SpecDashboardCard[];
+  aggregate_cards?: SpecAggregateCard[];
 }
 
 // A page as it appears in a ProjectSpec.

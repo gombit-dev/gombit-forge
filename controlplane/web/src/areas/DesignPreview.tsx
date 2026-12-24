@@ -217,6 +217,7 @@ function DetailPreview({ resource, resources }: { resource: SpecResource | undef
 
 function DashboardPreview({ page, resources }: { page: SpecPage; resources: SpecResource[] }) {
   const counts = page.dashboard?.count_cards ?? [];
+  const aggregates = page.dashboard?.aggregate_cards ?? [];
   const recents = page.dashboard?.recent_lists ?? [];
   const label = (id: string) => findResource(resources, id)?.label ?? id;
   return (
@@ -226,6 +227,15 @@ function DashboardPreview({ page, resources }: { page: SpecPage; resources: Spec
           <div key={i} className="preview-count-card">
             <span className="preview-count-label">{c.label}</span>
             <strong className="preview-count-value">—</strong>
+          </div>
+        ))}
+      </div>
+      <div className="preview-count-cards">
+        {aggregates.map((c, i) => (
+          <div key={i} className="preview-count-card">
+            <span className="preview-count-label">{c.label}</span>
+            <strong className="preview-count-value">—</strong>
+            <span className="muted">{c.op}</span>
           </div>
         ))}
       </div>
