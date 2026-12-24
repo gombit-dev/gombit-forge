@@ -1,7 +1,10 @@
 package cloudbuild_test
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -309,6 +312,54 @@ func TestListEnvironments(t *testing.T) {
 	}
 	if !strings.Contains(resp.Body.String(), `"env_prod"`) || !strings.Contains(resp.Body.String(), `"staging"`) {
 		t.Fatalf("environments body = %s", resp.Body.String())
+	}
+}
+
+// TestCloudErrorsMapToWhoCanFixThem: only a Cloud answer about the request is the
+// caller's to fix. A refused service token, or a rate limit on it, is not a
+// validation error, and Cloud's text about the token goes to the log (#256).
+func TestCloudErrorsMapToWhoCanFixThem(t *testing.T) {
+	cloud := &fakeLogs{}
+	fx := newRoutesFixtureWithLogs(t, fakeProjects{proj: cloudLinked("prj_cloud")}, fakeAuthz{}, cloud)
+	user := fx.seedUser(t, "viewer@example.test")
+	var log bytes.Buffer
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+
+	const text = "what Cloud said"
+	answer := func(status int) error { return &cloudclient.Error{Status: status, Code: "code", Message: text} }
+	for _, tc := range []struct {
+		name   string
+		err    error
+		want   int
+		shown  bool // Cloud's text is in the response
+		logged bool // and in the log
+	}{
+		{"bad request", answer(400), 422, true, false},
+		{"validation", answer(422), 422, true, false},
+		{"conflict", answer(409), 409, true, false},
+		{"not found", answer(404), 404, false, false},
+		{"token refused", answer(401), 500, false, true},
+		{"token lacks permission", answer(403), 500, false, true},
+		{"rate limited", answer(429), 503, false, true},
+		{"another client error", answer(405), 500, false, true},
+		{"Cloud fault", answer(502), 500, false, true},
+		{"no answer", errors.New(text), 500, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log.Reset()
+			cloud.envsErr = tc.err
+			resp := fx.api.Get("/api/v1/projects/1/environments", fx.cookie(t, user))
+			if resp.Code != tc.want {
+				t.Errorf("status = %d, want %d: %s", resp.Code, tc.want, resp.Body.String())
+			}
+			if got := strings.Contains(resp.Body.String(), text); got != tc.shown {
+				t.Errorf("Cloud's text in the response = %v, want %v: %s", got, tc.shown, resp.Body.String())
+			}
+			if got := strings.Contains(log.String(), text); got != tc.logged {
+				t.Errorf("Cloud's text in the log = %v, want %v: %s", got, tc.logged, log.String())
+			}
+		})
 	}
 }
 

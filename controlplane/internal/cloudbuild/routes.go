@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 
@@ -733,21 +734,35 @@ func (h *handler) authorizedEnv(ctx context.Context, projectIDParam, envID strin
 	return project.Project{}, auth.User{}, contract.WithContext(ctx, contract.NotFound("environment not found"))
 }
 
-// mapCloudErr maps a Gombit Cloud client error to a contract error, preserving the
-// meaning of Cloud's HTTP status rather than collapsing every remote failure to a
-// 500: a 404 stays a NotFound, a 409 a Conflict (e.g. nothing to roll back to),
-// other 4xx a Validation. A transport failure or a 5xx is a genuine internal fault.
+// mapCloudErr maps a Gombit Cloud client error to a contract error by who can fix
+// it. An answer about the request keeps its meaning: a 404 stays a NotFound, a 409
+// a Conflict (e.g. nothing to roll back to), a 400 or 422 a Validation.
+//
+// The rest is not the caller's doing, and is logged for the operator, who learns
+// the cause nowhere else. Forge calls Cloud with its own service token, so a 401 or
+// 403 means that token is wrong or lacks a permission: an internal fault, like a
+// 5xx or no answer at all. A 429 passes, so it is a 503 to try again later.
 func mapCloudErr(ctx context.Context, err error, resource string) error {
+	status := 0
 	var ce *cloudclient.Error
 	if errors.As(err, &ce) {
-		switch {
-		case ce.Status == http.StatusNotFound:
-			return contract.WithContext(ctx, contract.NotFound(resource+" not found"))
-		case ce.Status == http.StatusConflict:
-			return contract.WithContext(ctx, contract.Conflict(ce.Message))
-		case ce.Status >= 400 && ce.Status < 500:
-			return contract.WithContext(ctx, contract.Validation(ce.Message, nil))
-		}
+		status = ce.Status
+	}
+	switch status {
+	case http.StatusNotFound:
+		return contract.WithContext(ctx, contract.NotFound(resource+" not found"))
+	case http.StatusConflict:
+		return contract.WithContext(ctx, contract.Conflict(ce.Message))
+	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+		return contract.WithContext(ctx, contract.Validation(ce.Message, nil))
+	}
+	msg := "cloudbuild: a Gombit Cloud request failed"
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		msg = "cloudbuild: Gombit Cloud refused Forge's service token; check GOMBIT_CLOUD_API_TOKEN and its permissions"
+	}
+	slog.ErrorContext(ctx, msg, "resource", resource, "error", err)
+	if status == http.StatusTooManyRequests {
+		return contract.WithContext(ctx, contract.DependencyUnavailable("Gombit Cloud is receiving too many requests; try again in a moment"))
 	}
 	return contract.WithContext(ctx, contract.Internal("could not reach Gombit Cloud for the "+resource))
 }
