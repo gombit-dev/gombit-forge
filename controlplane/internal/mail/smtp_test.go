@@ -2,12 +2,15 @@ package mail
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"mime/quotedprintable"
 	"net"
+	"net/mail"
 	"net/textproto"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -146,6 +149,37 @@ func TestSMTPSendsTheMessage(t *testing.T) {
 	}
 	if !strings.Contains(string(decoded), "https://forge.example/reset?token=abc") {
 		t.Errorf("body = %q, want the reset link", decoded)
+	}
+}
+
+func TestRenderAddsMessageID(t *testing.T) {
+	from, err := mail.ParseAddress("Forge <no-reply@forge.example>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	to, err := mail.ParseAddress("ada@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	idPattern := regexp.MustCompile(`^<[0-9a-f]{32}@forge\.example>$`)
+	var ids []string
+	for range 2 {
+		raw, err := render(from, to, resetMessage(), time.Unix(0, 0).UTC())
+		if err != nil {
+			t.Fatalf("render: %v", err)
+		}
+		msg, err := mail.ReadMessage(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatalf("ReadMessage: %v", err)
+		}
+		id := msg.Header.Get("Message-ID")
+		if !idPattern.MatchString(id) {
+			t.Errorf("Message-ID = %q, want a 128-bit hex id in the From domain", id)
+		}
+		ids = append(ids, id)
+	}
+	if ids[0] == ids[1] {
+		t.Errorf("two messages got the same Message-ID %q", ids[0])
 	}
 }
 
