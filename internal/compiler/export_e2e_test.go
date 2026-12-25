@@ -56,7 +56,7 @@ func TestExportBuildsAndRunsOutsideForge(t *testing.T) {
 	// README/forge.json + tidy + migration, returned as the shared sanitized
 	// SourceFile collection.
 	sources, err := BuildApplicationSource(ctx, GombitToolchain{CLI: cli}, ApplicationSourceRequest{
-		Spec: s, Module: module, Name: "app",
+		Spec: s, Module: module,
 		Provenance: NewProvenance(version.String(), "e2e-revision"),
 	})
 	if err != nil {
@@ -82,6 +82,17 @@ func TestExportBuildsAndRunsOutsideForge(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(exportDir, ".git")); !os.IsNotExist(err) {
 		t.Error("export must not carry .git")
+	}
+	// The app is named after the project, not the directory it was built in (#266).
+	for file, want := range map[string]string{
+		"gombit.yaml":         "name: acme\n",
+		".env.example":        "GOMBIT_APP_NAME=acme\n",
+		"frontend/index.html": "<title>acme</title>",
+	} {
+		content, err := os.ReadFile(filepath.Join(exportDir, filepath.FromSlash(file)))
+		if err != nil || !strings.Contains(string(content), want) {
+			t.Errorf("%s lacks %q (%v):\n%s", file, want, err, content)
+		}
 	}
 	// The core guarantee: nothing in the extracted tree references Forge.
 	assertNoForgeDependency(t, exportDir)

@@ -273,7 +273,7 @@ func TestValidateBreakingInGombitApp(t *testing.T) {
 	}
 
 	base, cand := breakingCandidate(t)
-	ws := filepath.Join(t.TempDir(), "app")
+	ws := filepath.Join(t.TempDir(), base.Project.Slug)
 	req, err := gombit.ScaffoldRequestFor(base, ws, testModule)
 	if err != nil {
 		t.Fatal(err)

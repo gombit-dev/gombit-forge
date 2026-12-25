@@ -56,13 +56,11 @@ func (g GombitToolchain) Tidy(ctx context.Context, dir string) error {
 
 // ApplicationSourceRequest describes an export's source assembly.
 type ApplicationSourceRequest struct {
-	// Spec is the revision's ProjectSpec to compile.
+	// Spec is the revision's ProjectSpec to compile. Its project slug names the
+	// application.
 	Spec *spec.ProjectSpec
 	// Module is the exported application's Go module path.
 	Module string
-	// Name is the application name passed to the scaffold; the project slug or
-	// name are reasonable choices. Defaults to the module's last element.
-	Name string
 	// Provenance is written to forge.json (the caller resolves the Gombit version
 	// and source revision).
 	Provenance Provenance
@@ -98,16 +96,20 @@ func BuildApplicationSource(ctx context.Context, tc SourceToolchain, req Applica
 	if err != nil {
 		return nil, fmt.Errorf("compiler: %w", err)
 	}
-	name := req.Name
-	if name == "" {
-		name = filepath.Base(req.Module)
+	// Compiling first refuses an invalid spec before its slug becomes a path.
+	files, err := Compile(specToBuild, req.Module)
+	if err != nil {
+		return nil, fmt.Errorf("compiler: compile: %w", err)
 	}
 
-	dir, err := os.MkdirTemp("", "forge-export-*")
+	workspace, err := os.MkdirTemp("", "forge-export-*")
 	if err != nil {
 		return nil, fmt.Errorf("compiler: application source workspace: %w", err)
 	}
-	defer os.RemoveAll(dir)
+	defer os.RemoveAll(workspace)
+	// The scaffold names the application after its directory.
+	name := specToBuild.Project.Slug
+	dir := filepath.Join(workspace, name)
 
 	// Canonical base tree from Gombit's scaffold (postgres + cookie — the locked
 	// managed defaults D4/D5).
@@ -120,10 +122,6 @@ func BuildApplicationSource(ctx context.Context, tc SourceToolchain, req Applica
 	}
 
 	// Generated code.
-	files, err := Compile(specToBuild, req.Module)
-	if err != nil {
-		return nil, fmt.Errorf("compiler: compile: %w", err)
-	}
 	if err := Materialize(dir, files); err != nil {
 		return nil, fmt.Errorf("compiler: materialize: %w", err)
 	}

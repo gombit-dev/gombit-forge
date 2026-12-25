@@ -5,6 +5,7 @@ import (
 	"context"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -17,12 +18,14 @@ import (
 // minimal canonical base tree (including an .env secret, to prove sanitization),
 // and Tidy/MakeMigrations record that the assembly drove them.
 type fakeSourceToolchain struct {
+	scaffold                     gombit.ScaffoldRequest
 	scaffolded, tidied, migrated bool
 	tidiedWith                   []string // extension files present at Tidy
 }
 
 func (f *fakeSourceToolchain) Scaffold(_ context.Context, req gombit.ScaffoldRequest) error {
 	f.scaffolded = true
+	f.scaffold = req
 	base := map[string]string{
 		"go.mod":                    "module " + req.Module + "\n",
 		"cmd/server/main.go":        "package main // scaffold placeholder — overwritten by the composition root\n",
@@ -55,7 +58,6 @@ func TestBuildApplicationSource(t *testing.T) {
 	files, err := BuildApplicationSource(context.Background(), fake, ApplicationSourceRequest{
 		Spec:       sampleSpec(t),
 		Module:     "example.com/app",
-		Name:       "app",
 		Provenance: NewProvenance("v0.1.7", "rev_1"),
 	})
 	if err != nil {
@@ -131,6 +133,42 @@ func TestBuildApplicationSourceWritesHookStubs(t *testing.T) {
 	}
 }
 
+// TestBuildApplicationSourceNamesTheApp: gombit new names the application after
+// the directory it creates, so that directory carries the project's slug, not a
+// temporary name that differs on every build (#266).
+func TestBuildApplicationSourceNamesTheApp(t *testing.T) {
+	s := sampleSpec(t)
+	s.Project.Slug = "field-service"
+	fake := &fakeSourceToolchain{}
+	if _, err := BuildApplicationSource(context.Background(), fake, ApplicationSourceRequest{
+		Spec: s, Module: "github.com/octocat/2024.app", Provenance: NewProvenance("v0.1.7", "rev_1"),
+	}); err != nil {
+		t.Fatalf("build application source: %v", err)
+	}
+	if dir := filepath.Base(fake.scaffold.Dir); dir != "field-service" || fake.scaffold.Name != "field-service" {
+		t.Errorf("scaffolded %q in a directory named %q, want field-service for both", fake.scaffold.Name, dir)
+	}
+	if _, err := os.Stat(filepath.Dir(fake.scaffold.Dir)); !os.IsNotExist(err) {
+		t.Errorf("the scratch workspace was left behind (%v)", err)
+	}
+}
+
+// TestBuildApplicationSourceRefusesBeforeScaffolding: the slug becomes a path, so
+// an invalid spec is refused before anything is written.
+func TestBuildApplicationSourceRefusesBeforeScaffolding(t *testing.T) {
+	s := sampleSpec(t)
+	s.Project.Slug = "../escape"
+	fake := &fakeSourceToolchain{}
+	if _, err := BuildApplicationSource(context.Background(), fake, ApplicationSourceRequest{
+		Spec: s, Module: "example.com/app",
+	}); err == nil {
+		t.Error("a spec with an invalid slug must error")
+	}
+	if fake.scaffolded {
+		t.Errorf("scaffolded into %s from an invalid spec", fake.scaffold.Dir)
+	}
+}
+
 func TestBuildApplicationSourceValidatesRequest(t *testing.T) {
 	fake := &fakeSourceToolchain{}
 	if _, err := BuildApplicationSource(context.Background(), fake, ApplicationSourceRequest{Module: "example.com/app"}); err == nil {
@@ -160,7 +198,6 @@ func TestBuildApplicationSourceRepairsLegacyDuplicateFieldRefs(t *testing.T) {
 	want, err := BuildApplicationSource(context.Background(), &fakeSourceToolchain{}, ApplicationSourceRequest{
 		Spec:       base,
 		Module:     "example.com/app",
-		Name:       "app",
 		Provenance: prov,
 	})
 	if err != nil {
@@ -169,7 +206,6 @@ func TestBuildApplicationSourceRepairsLegacyDuplicateFieldRefs(t *testing.T) {
 	got, err := BuildApplicationSource(context.Background(), &fakeSourceToolchain{}, ApplicationSourceRequest{
 		Spec:       legacy,
 		Module:     "example.com/app",
-		Name:       "app",
 		Provenance: prov,
 	})
 	if err != nil {
@@ -189,7 +225,6 @@ func TestBuildApplicationSourceRepairsLegacyDuplicateFieldRefs(t *testing.T) {
 	if _, err := BuildApplicationSource(context.Background(), &fakeSourceToolchain{}, ApplicationSourceRequest{
 		Spec:       broken,
 		Module:     "example.com/app",
-		Name:       "app",
 		Provenance: prov,
 	}); err == nil {
 		t.Error("BuildApplicationSource must still refuse a spec with other validation errors")

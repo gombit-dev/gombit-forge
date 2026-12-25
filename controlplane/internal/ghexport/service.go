@@ -131,7 +131,6 @@ func (s *Service) ExportSpec(ctx context.Context, userID uint, repoName string, 
 	files, err := compiler.BuildApplicationSource(ctx, s.tc, compiler.ApplicationSourceRequest{
 		Spec:       projectSpec,
 		Module:     module,
-		Name:       repo.Name,
 		Provenance: compiler.NewProvenance(s.gombitVersion, revisionRef),
 	})
 	if err != nil {
