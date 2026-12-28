@@ -1298,7 +1298,14 @@ func TestFrontendRelationshipSelector(t *testing.T) {
 
 	for _, want := range []string{
 		`const [CustomerOptions, setCustomerOptions] = useState<{ id: string; label: string }[]>([]);`,
-		`await client.GET("/api/v1/customers", { params: { query: { per_page: 100 } } })`,
+		`await client.GET("/api/v1/customers", { params: { query: { page: CustomerOptionsPage, per_page: 100 } } })`,
+		`const CustomerOptionsValue = useWatch({ control, name: "customer_id" });`,
+		`value={CustomerOptionsValue || ""}`,
+		`!CustomerOptions.some((o) => o.id === String(CustomerOptionsValue))`,
+		`<option value={CustomerOptionsValue}>{CustomerOptionsValue}</option>`,
+		`setCustomerOptionsPages(Math.max(1, Math.ceil(total / perPage)))`,
+		`disabled={CustomerOptionsPage <= 1}`,
+		`disabled={CustomerOptionsPage >= CustomerOptionsPages}`,
 		`label: String(r["contact_email"] ?? r.id)`,
 		`<select {...register("customer_id"`,
 		`{CustomerOptions.map((o) => (`,
