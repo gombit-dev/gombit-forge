@@ -575,7 +575,7 @@ export function {{.Component}}() {
 // to the resource's first table page, or the app root when it has none.
 const formPageSrc = `{{.Banner}}
 import { useState{{if .NeedsEffect}}, useEffect{{end}} } from "react";
-import { useForm } from "react-hook-form";
+import { useForm{{if .RelationshipFields}}, useWatch{{end}} } from "react-hook-form";
 import { Link, useNavigate{{if .Update}}, useParams{{end}} } from "react-router";
 
 import { useApiClient } from "../../api/client";
@@ -610,6 +610,9 @@ export function {{.Component}}() {
   const [status, setStatus] = useState("");
   const {
     register,
+{{- if .RelationshipFields}}
+    control,
+{{- end}}
     handleSubmit,
 {{- if .Update}}
     reset,
@@ -619,29 +622,33 @@ export function {{.Component}}() {
   } = useForm<{{.Type}}FormValues>({ defaultValues: emptyValues });
 {{- range .RelationshipFields}}
   const [{{.OptionsVar}}, set{{.OptionsVar}}] = useState<{ id: string; label: string }[]>([]);
-{{- end}}
-{{- if .RelationshipFields}}
+  const [{{.OptionsVar}}Page, set{{.OptionsVar}}Page] = useState(1);
+  const [{{.OptionsVar}}Pages, set{{.OptionsVar}}Pages] = useState(1);
+  const {{.OptionsVar}}Value = useWatch({ control, name: "{{.JSONName}}" });
 
-  // Populate the relationship selectors from each target resource's list.
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-{{- range .RelationshipFields}}
       try {
-        const listed = await unwrap(await client.GET("{{.TargetPath}}", { params: { query: { per_page: 100 } } }));
-        if (!cancelled) {
-          const rows = Array.isArray(listed?.data) ? listed?.data : [];
-          set{{.OptionsVar}}(rows.map((r: Record<string, unknown>) => ({ id: String(r.id), label: String(r["{{.DisplayField}}"] ?? r.id) })));
+        const listed = await unwrap(await client.GET("{{.TargetPath}}", { params: { query: { page: {{.OptionsVar}}Page, per_page: 100 } } }));
+        if (cancelled) {
+          return;
         }
+        const rows = Array.isArray(listed?.data) ? listed.data : [];
+        const total = listed?.meta?.total ?? rows.length;
+        const perPage = listed?.meta?.per_page ?? 100;
+        set{{.OptionsVar}}Pages(Math.max(1, Math.ceil(total / perPage)));
+        set{{.OptionsVar}}(rows.map((r: Record<string, unknown>) => ({ id: String(r.id), label: String(r["{{.DisplayField}}"] ?? r.id) })));
       } catch {
-        // A failed options load leaves the selector empty rather than breaking the form.
+        if (!cancelled) {
+          set{{.OptionsVar}}([]);
+        }
       }
-{{- end}}
     })();
     return () => {
       cancelled = true;
     };
-  }, [client]);
+  }, [client, {{.OptionsVar}}Page]);
 {{- end}}
 {{- if .Update}}
 
@@ -728,8 +735,11 @@ export function {{.Component}}() {
 {{- else if eq .Input "number"}}
           <input type="number" {...register("{{.JSONName}}", { setValueAs: (value) => (value === "" ? 0 : Number(value)){{if .Required}}, required: {{js (printf "%s is required" .Label)}}{{end}} })} />
 {{- else if eq .Input "relationship"}}
-          <select {...register("{{.JSONName}}", { setValueAs: (value) => (value === "" ? 0 : Number(value)){{if .Required}}, required: {{js (printf "%s is required" .Label)}}{{end}} })}>
+          <select {...register("{{.JSONName}}", { setValueAs: (value) => (value === "" ? 0 : Number(value)){{if .Required}}, required: {{js (printf "%s is required" .Label)}}{{end}} })} value={{"{"}}{{.OptionsVar}}Value || ""{{"}"}}>
             <option value="">—</option>
+            {{"{"}}{{.OptionsVar}}Value && !{{.OptionsVar}}.some((o) => o.id === String({{.OptionsVar}}Value)) ? (
+              <option value={{"{"}}{{.OptionsVar}}Value{{"}"}}>{{"{"}}{{.OptionsVar}}Value{{"}"}}</option>
+            ) : null{{"}"}}
             {{"{"}}{{.OptionsVar}}.map((o) => (
               <option key={o.id} value={o.id}>{o.label}</option>
             )){{"}"}}
@@ -747,6 +757,15 @@ export function {{.Component}}() {
           <input type="text"{{if .Placeholder}} placeholder="{{.Placeholder}}"{{end}} {...register("{{.JSONName}}"{{if .Required}}, { required: {{js (printf "%s is required" .Label)}} }{{end}})} />
 {{- end}}
         </label>
+{{- if eq .Input "relationship"}}
+        {{"{"}}{{.OptionsVar}}Pages > 1 ? (
+          <div role="group" aria-label={ {{js (printf "%s options" .Label)}} }>
+            <button type="button" disabled={{"{"}}{{.OptionsVar}}Page <= 1{{"}"}} onClick={() => set{{.OptionsVar}}Page((p) => p - 1)}>Previous</button>
+            <span>{{"{"}}{{.OptionsVar}}Page{{"}"}} / {{"{"}}{{.OptionsVar}}Pages{{"}"}}</span>
+            <button type="button" disabled={{"{"}}{{.OptionsVar}}Page >= {{.OptionsVar}}Pages{{"}"}} onClick={() => set{{.OptionsVar}}Page((p) => p + 1)}>Next</button>
+          </div>
+        ) : null{{"}"}}
+{{- end}}
         {errors.{{.JSONName}}?.message ? <p>{errors.{{.JSONName}}.message}</p> : null}
 {{- end}}
         </div>
