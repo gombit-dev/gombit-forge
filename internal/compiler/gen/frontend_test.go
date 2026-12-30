@@ -1578,3 +1578,40 @@ func TestFrontendRejectsReservedResourceName(t *testing.T) {
 		t.Fatal("Frontend must reject a resource folding to package main")
 	}
 }
+
+func TestFrontendCaseInsensitivePagePaths(t *testing.T) {
+	s := buildGraph2(t).Spec
+	for _, p := range s.Pages {
+		var slug string
+		switch p.Slug {
+		case "home":
+			p.Slug, slug = "home-page", "homepage"
+		case "customers":
+			p.Slug, slug = "open-orders", "openorders"
+		default:
+			continue
+		}
+		second := *p
+		second.ID, second.Slug = spec.MustNewID(spec.KindPage), slug
+		s.Pages = append(s.Pages, &second)
+	}
+	g, err := graph.Build(s)
+	if err != nil {
+		t.Fatalf("saved pages must remain valid: %v", err)
+	}
+	files := frontendFiles(t, g)
+	registry := files[FrontendRoot+"/resources.tsx"]
+	for _, tc := range []struct{ dir, slug, component string }{
+		{"dashboard", "home-page", "HomePageDashboardPage"},
+		{"dashboard", "homepage", "HomepageDashboardPage2"},
+		{"customer", "open-orders", "OpenOrdersTablePage"},
+		{"customer", "openorders", "OpenordersTablePage2"},
+	} {
+		module := tc.dir + "/" + tc.component
+		if !strings.Contains(files[FrontendRoot+"/"+module+".tsx"], "export function "+tc.component+"(") ||
+			!strings.Contains(registry, "import { "+tc.component+" } from \"./"+module+"\"") ||
+			!strings.Contains(registry, `path: "`+tc.slug+`", element: <`+tc.component+` />`) {
+			t.Errorf("missing component or route for %s at %s", tc.slug, module)
+		}
+	}
+}
