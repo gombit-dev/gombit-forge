@@ -46,6 +46,26 @@ var pageFieldRefLists = []pageFieldRefList{
 	}},
 }
 
+// WithRequiredFormFields returns a copy of a stored revision with missing
+// required fields appended in resource order for ABI comparison only.
+func WithRequiredFormFields(s *ProjectSpec) (*ProjectSpec, error) {
+	out, err := s.Clone()
+	if err != nil {
+		return nil, err
+	}
+	for _, page := range out.Pages {
+		if page == nil || page.Form == nil {
+			continue
+		}
+		if resource := out.FindResource(page.Resource); resource != nil {
+			for _, field := range missingFormFields(page, resource) {
+				page.Form.Fields = append(page.Form.Fields, field.ID)
+			}
+		}
+	}
+	return out, nil
+}
+
 // WithoutDuplicateFieldRefs returns a copy of s in which every behavior list,
 // table column list, table filter list and form field list keeps only the
 // first reference to each field, in authored order. Revisions saved before

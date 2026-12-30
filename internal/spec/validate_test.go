@@ -732,6 +732,41 @@ func TestValidateAllowsSameCodeNameInDifferentResources(t *testing.T) {
 	}
 }
 
+func TestValidateFormRequiredFields(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		create, update bool
+		fields         []ID
+		missing        []ID
+	}{
+		{"create", true, false, []ID{fixCustomerName}, []ID{fixCustomerEmail}},
+		{"update", false, true, []ID{fixCustomerEmail}, []ID{fixCustomerName}},
+		{"multiple", true, true, []ID{fixCustomerActive}, []ID{fixCustomerName, fixCustomerEmail}},
+		{"optional subset", true, true, []ID{fixCustomerEmail, fixCustomerName}, nil},
+		{"default fields", true, true, nil, nil},
+		{"read only", false, false, []ID{fixCustomerActive}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := validSpec()
+			s.Navigation = nil // The customers table becomes a form.
+			r := s.Resources[0]
+			r.Fields[0].Default = strptr("Guest") // Still required in the write body.
+			r.Behavior.CreateEnabled, r.Behavior.UpdateEnabled = tc.create, tc.update
+			p := s.Pages[1]
+			p.Type, p.Table, p.Form = PageResourceForm, nil, &FormConfig{Fields: tc.fields}
+			got := Validate(s)
+			if len(got) != len(tc.missing) {
+				t.Fatalf("want missing fields %v, got %v", tc.missing, got)
+			}
+			for i, id := range tc.missing {
+				if d := got[i]; d.Code != "missing_form_field" || d.Entity != id || d.Path != "$.pages[1].form.fields" {
+					t.Errorf("want diagnostic for %s, got %s", id, d)
+				}
+			}
+		})
+	}
+}
+
 func TestValidateDuplicateFieldRefs(t *testing.T) {
 	s := validSpec()
 	customer := &s.Resources[0].Behavior
@@ -741,7 +776,7 @@ func TestValidateDuplicateFieldRefs(t *testing.T) {
 	invoice.AggregatableFields = []ID{fixInvoiceTotal}
 	table := s.Pages[1].Table
 	table.Filters = []ID{fixCustomerName}
-	form := &FormConfig{Fields: []ID{fixInvoiceTotal, fixInvoicePaid}}
+	form := &FormConfig{Fields: []ID{fixInvoiceTotal, fixInvoiceCustomer}}
 	s.Pages[2].Type, s.Pages[2].Table, s.Pages[2].Form = PageResourceForm, nil, form
 
 	// Reusing a field across lists is valid, even as both a column and a filter.

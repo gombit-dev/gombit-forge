@@ -281,6 +281,32 @@ func TestClassifyReportsReasons(t *testing.T) {
 	}
 }
 
+func TestClassifyEditRepairsIncompleteForm(t *testing.T) {
+	base := sampleSpecWithTable(t)
+	head := cloneSpec(t, base)
+	active := head.Resources[0].Fields[1].ID
+	head.Pages[1].Form = &spec.FormConfig{Fields: []spec.ID{active}}
+	if !spec.Validate(head).Has(spec.CodeMissingFormField) {
+		t.Fatal("expected a missing Email field")
+	}
+	if tr := classify(t, head, base); tr.Class != gen.ClassNeutral {
+		t.Errorf("restoring the default field list should be neutral, got %s", tr.Class)
+	}
+	if len(head.Pages[1].Form.Fields) != 1 {
+		t.Error("classification changed the stored form")
+	}
+	if _, err := ClassifyEdit(base, head); err == nil {
+		t.Error("accepted an incomplete candidate")
+	}
+	if _, err := Compile(head, testModule); err == nil {
+		t.Error("compiled an incomplete form without an explicit edit")
+	}
+	head.Pages[1].Form.Fields = append(head.Pages[1].Form.Fields, "fld_missing")
+	if _, err := ClassifyEdit(head, base); err == nil {
+		t.Error("ignored a dangling field on the stored form")
+	}
+}
+
 // TestClassifyEditRepairsLegacyDuplicateFieldRefs covers #279: a revision saved
 // before duplicate_field_reference was reported can repeat a table filter. An
 // edit that removes the repeat must still classify, while a candidate that keeps

@@ -38,6 +38,7 @@ const (
 	CodePageMismatch      Code = "page_config_mismatch"
 	CodeInvalidHook       Code = "invalid_hook"
 	CodeDuplicateForm     Code = "duplicate_form_page"
+	CodeMissingFormField  Code = "missing_form_field"
 	CodeDuplicateDetail   Code = "duplicate_detail_page"
 	CodeInvalidBranding   Code = "invalid_branding"
 	CodeInvalidCapability Code = "invalid_query_capability"
@@ -728,6 +729,10 @@ func (v *validator) validateResourcePage(page *Page, path string) {
 					"form references field %q which is not on resource %s", fieldID, resource.CodeName)
 			}
 		}
+		for _, field := range missingFormFields(page, resource) {
+			v.report(CodeMissingFormField, path+".form.fields", field.ID,
+				"form must include required field %q on resource %s", field.Label, resource.CodeName)
+		}
 		switch page.Form.Layout {
 		case "", "single_column", "two_column", "section_groups":
 		default:
@@ -735,6 +740,26 @@ func (v *validator) validateResourcePage(page *Page, path string) {
 				"unsupported form layout %q", page.Form.Layout)
 		}
 	}
+}
+
+// Both POST and PUT take the same write body. A database default does not
+// make a required property optional on the wire. An empty list uses all fields.
+func missingFormFields(page *Page, resource *Resource) []*Field {
+	if page.Type != PageResourceForm || len(page.Form.Fields) == 0 ||
+		(!resource.Behavior.CreateEnabled && !resource.Behavior.UpdateEnabled) {
+		return nil
+	}
+	included := make(map[ID]bool, len(page.Form.Fields))
+	for _, id := range page.Form.Fields {
+		included[id] = true
+	}
+	var missing []*Field
+	for _, field := range resource.Fields {
+		if field != nil && field.Required && !included[field.ID] {
+			missing = append(missing, field)
+		}
+	}
+	return missing
 }
 
 func (v *validator) validateDashboardPage(page *Page, path string) {
