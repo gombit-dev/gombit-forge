@@ -11,7 +11,7 @@ func TestWithoutDuplicateFieldRefs(t *testing.T) {
 	invoice.AggregatableFields = []ID{fixInvoiceTotal}
 	table := s.Pages[1].Table
 	table.Filters = []ID{fixCustomerName}
-	form := &FormConfig{Fields: []ID{fixInvoiceTotal, fixInvoicePaid}}
+	form := &FormConfig{Fields: []ID{fixInvoiceTotal, fixInvoiceCustomer}}
 	s.Pages[2].Type, s.Pages[2].Table, s.Pages[2].Form = PageResourceForm, nil, form
 
 	if d := Validate(s); d != nil {

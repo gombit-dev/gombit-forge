@@ -39,12 +39,12 @@ func Fingerprint(s *spec.ProjectSpec) (string, error) {
 // It sees only the specs, so a resource's first hook is always additive here.
 // ValidateCandidate and Evaluate also look at the project's extension code.
 //
-// A current spec whose only problems are legacy duplicate field references
-// (#279) or edge-apostrophe defaults that GORM trims is classified with those
-// repaired, so an edit that fixes them is not blocked by the spec it repairs.
+// Legacy duplicate field references, edge-apostrophe defaults and incomplete
+// forms are repaired on a copy of the current spec for classification, so an
+// edit that fixes them is not blocked by the spec it repairs.
 // The candidate must still be fully valid.
 func ClassifyEdit(current, candidate *spec.ProjectSpec) (gen.Transition, error) {
-	current, err := withoutLegacySpecIssues(current)
+	current, err := currentForEdit(current)
 	if err != nil {
 		return gen.Transition{}, fmt.Errorf("compiler: current spec: %w", err)
 	}
@@ -97,6 +97,23 @@ func classifyInWorkspace(current, candidate *spec.ProjectSpec, workspace string)
 		transition.Class, transition.Reasons = gen.ClassBreaking, breaking
 	}
 	return transition, nil
+}
+
+// Field visibility has no effect on the backend ABI. Only repair it here:
+// compiling a stored revision must not silently expose a hidden field.
+func currentForEdit(current *spec.ProjectSpec) (*spec.ProjectSpec, error) {
+	ds := spec.Validate(current)
+	if len(ds) == 0 {
+		return current, nil
+	}
+	if ds.Has(spec.CodeMissingFormField) {
+		repaired, err := spec.WithRequiredFormFields(current)
+		if err != nil {
+			return nil, err
+		}
+		current = repaired
+	}
+	return withoutLegacySpecIssues(current)
 }
 
 func withoutLegacySpecIssues(current *spec.ProjectSpec) (*spec.ProjectSpec, error) {
