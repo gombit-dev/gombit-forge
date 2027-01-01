@@ -189,7 +189,7 @@ function FieldForm({
               .split(",")
               .map((s) => s.trim())
               .filter(Boolean)
-              .map((value) => ({ value }))
+              .map((value) => initial?.enum_values?.find((entry) => entry.value === value) ?? { value })
           : undefined,
     };
     await onSubmit(input);
