@@ -584,13 +584,13 @@ import { unwrap } from "../../api/generated/client";
 
 type {{.Type}}FormValues = {
 {{- range .Fields}}
-  {{.JSONName}}: {{.TSType}};
+  {{.FormName}}: {{.TSType}};
 {{- end}}
 };
 
 const emptyValues: {{.Type}}FormValues = {
 {{- range .Fields}}
-  {{.JSONName}}: {{if eq .TSType "number"}}0{{else if eq .TSType "boolean"}}false{{else}}""{{end}},
+  {{.FormName}}: {{if eq .TSType "number"}}0{{else if eq .TSType "boolean"}}false{{else}}""{{end}},
 {{- end}}
 };
 
@@ -661,7 +661,11 @@ export function {{.Component}}() {
         const record = got?.data;
         reset({
 {{- range .Fields}}
-          {{.JSONName}}: (record["{{.JSONName}}"] ?? emptyValues.{{.JSONName}}) as {{.TSType}},
+{{- if ne .FormName .JSONName}}
+          {{.FormName}}: ((Object.hasOwn(record, "{{.JSONName}}") ? record["{{.JSONName}}"] : undefined) ?? emptyValues.{{.FormName}}) as {{.TSType}},
+{{- else}}
+          {{.FormName}}: (record["{{.JSONName}}"] ?? emptyValues.{{.FormName}}) as {{.TSType}},
+{{- end}}
 {{- end}}
         });
       } catch (err: unknown) {
@@ -678,11 +682,19 @@ export function {{.Component}}() {
 
   async function onSubmit(values: {{.Type}}FormValues) {
     setStatus("");
+{{- if .AliasedFields}}
+    const body = {
+{{- range .Fields}}
+      {{.JSONName}}: values.{{.FormName}},
+{{- end}}
+    };
+{{- else}}
     const body = { ...values };
+{{- end}}
 {{- range .Fields}}
 {{- if .OmitEmpty}}
     if (body.{{.JSONName}} === "") {
-      delete (body as Partial<{{$.Type}}FormValues>).{{.JSONName}};
+      delete (body as Partial<typeof body>).{{.JSONName}};
     }
 {{- end}}
 {{- end}}
@@ -704,7 +716,22 @@ export function {{.Component}}() {
 {{- end}}
       navigate("{{if .ListRoute}}/{{.ListRoute}}{{else}}/{{end}}");
     } catch (err: unknown) {
+{{- if .AliasedFields}}
+      const applied = applyContractErrors<{{.Type}}FormValues>((name, error, options) => {
+        switch (String(name)) {
+{{- range .AliasedFields}}
+          case "{{.JSONName}}":
+            setError("{{.FormName}}", error, options);
+            break;
+{{- end}}
+          default:
+            setError(name, error, options);
+        }
+      }, err);
+      if (!applied) {
+{{- else}}
       if (!applyContractErrors(setError, err)) {
+{{- end}}
         setStatus(err instanceof Error ? err.message : "request failed");
       }
     }
@@ -724,30 +751,30 @@ export function {{.Component}}() {
         <label>
           { {{js .Label}} }
 {{- if eq .Input "checkbox"}}
-          <input type="checkbox" {...register("{{.JSONName}}")} />
+          <input type="checkbox" {...register("{{.FormName}}")} />
 {{- else if eq .Input "number"}}
-          <input type="number" {...register("{{.JSONName}}", { setValueAs: (value) => (value === "" ? 0 : Number(value)){{if .Required}}, required: {{js (printf "%s is required" .Label)}}{{end}} })} />
+          <input type="number" {...register("{{.FormName}}", { setValueAs: (value) => (value === "" ? 0 : Number(value)){{if .Required}}, required: {{js (printf "%s is required" .Label)}}{{end}} })} />
 {{- else if eq .Input "relationship"}}
-          <select {...register("{{.JSONName}}", { setValueAs: (value) => (value === "" ? 0 : Number(value)){{if .Required}}, required: {{js (printf "%s is required" .Label)}}{{end}} })}>
+          <select {...register("{{.FormName}}", { setValueAs: (value) => (value === "" ? 0 : Number(value)){{if .Required}}, required: {{js (printf "%s is required" .Label)}}{{end}} })}>
             <option value="">—</option>
             {{"{"}}{{.OptionsVar}}.map((o) => (
               <option key={o.id} value={o.id}>{o.label}</option>
             )){{"}"}}
           </select>
 {{- else if eq .Input "date"}}
-          <input type="date" {...register("{{.JSONName}}"{{if .Required}}, { required: {{js (printf "%s is required" .Label)}} }{{end}})} />
+          <input type="date" {...register("{{.FormName}}"{{if .Required}}, { required: {{js (printf "%s is required" .Label)}} }{{end}})} />
 {{- else if eq .Input "select"}}
-          <select {...register("{{.JSONName}}"{{if .Required}}, { required: {{js (printf "%s is required" .Label)}} }{{end}})}>
+          <select {...register("{{.FormName}}"{{if .Required}}, { required: {{js (printf "%s is required" .Label)}} }{{end}})}>
             <option value="">—</option>
 {{- range .Options}}
             <option value={ {{js .Value}} }>{ {{if .Label}}{{js .Label}}{{else}}{{js .Value}}{{end}} }</option>
 {{- end}}
           </select>
 {{- else}}
-          <input type="text"{{if .Placeholder}} placeholder="{{.Placeholder}}"{{end}} {...register("{{.JSONName}}"{{if .Required}}, { required: {{js (printf "%s is required" .Label)}} }{{end}})} />
+          <input type="text"{{if .Placeholder}} placeholder="{{.Placeholder}}"{{end}} {...register("{{.FormName}}"{{if .Required}}, { required: {{js (printf "%s is required" .Label)}} }{{end}})} />
 {{- end}}
         </label>
-        {errors.{{.JSONName}}?.message ? <p>{errors.{{.JSONName}}.message}</p> : null}
+        {errors.{{.FormName}}?.message ? <p>{errors.{{.FormName}}.message}</p> : null}
 {{- end}}
         </div>
         <button type="submit" disabled={isSubmitting}>

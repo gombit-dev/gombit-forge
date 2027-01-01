@@ -274,6 +274,8 @@ type formView struct {
 	Layout string
 
 	Fields []frontendField
+	// AliasedFields use a form key that differs from their API key.
+	AliasedFields []frontendField
 	// RelationshipFields is the belongs_to subset of Fields, for which the form
 	// fetches selector options from the target resource's list.
 	RelationshipFields []frontendField
@@ -387,6 +389,17 @@ type frontendField struct {
 	OptionsVar   string // the generated options state variable, e.g. CustomerOptions
 	TargetPath   string // the target resource's API collection path
 	DisplayField string // the target field shown per option (storage name), or "id"
+}
+
+// FormName keeps keys rejected by React Hook Form out of its form state.
+// A leading underscore cannot collide with a valid storage name.
+func (f frontendField) FormName() string {
+	switch f.JSONName {
+	case "constructor", "prototype":
+		return "_" + f.JSONName
+	default:
+		return f.JSONName
+	}
 }
 
 // displayFieldOf picks the target resource's field to show per relationship
@@ -603,6 +616,9 @@ func newFormView(g *graph.Graph, page *graph.Page) formView {
 	for _, field := range page.FormFields {
 		fv := frontendFieldFor(field)
 		view.Fields = append(view.Fields, fv)
+		if fv.FormName() != fv.JSONName {
+			view.AliasedFields = append(view.AliasedFields, fv)
+		}
 		if fv.Input == "relationship" {
 			view.RelationshipFields = append(view.RelationshipFields, fv)
 		}
